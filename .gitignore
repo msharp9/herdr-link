@@ -1,0 +1,30 @@
+# OS files
+.DS_Store
+Thumbs.db
+
+# Git worktrees
+.worktrees/
+
+# Secrets
+.env
+
+# Editors
+.idea/
+.vscode
+.*.swp
+
+# Data
+/output/
+/data/
+/datasets/
+/plan/
+
+# Models
+/models/
+
+# Beads / Dolt files
+.dolt/
+.beads/*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
