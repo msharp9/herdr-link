@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "herdr_link",
+  "project_id": "df5eb9b5-28ef-4c0d-ab78-5da4de59f000"
+}
