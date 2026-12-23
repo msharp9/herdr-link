@@ -34,7 +34,7 @@ func (c Client) Run(name, line string, stdin io.Reader, stdout, stderr io.Writer
 	if err != nil {
 		return 0, err
 	}
-	knownHosts := filepath.Join(c.ConfigDir, "known_hosts.json")
+	knownHosts := filepath.Join(c.ConfigDir, "known_hosts")
 	client, err := ssh.Dial("tcp", net.JoinHostPort(peer.TailscaleIPs[0].String(), strconv.Itoa(c.Port)), &ssh.ClientConfig{
 		User:    "herdr",
 		Timeout: dialTimeout,

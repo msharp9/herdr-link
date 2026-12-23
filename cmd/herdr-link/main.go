@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/msharp9/herdr-link/internal/link"
 )
@@ -36,8 +37,12 @@ func main() {
 }
 
 func execute(args []string, stderr io.Writer) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
+	ctx := context.Background()
+	if len(args) > 0 && args[0] == "serve" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
 	status, err := run(ctx, args, environment{
 		portSetting: os.Getenv(link.PortEnv),
 		configDir:   os.UserConfigDir,

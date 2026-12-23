@@ -47,7 +47,7 @@ func TestUnwritableDirectories(t *testing.T) {
 	if err := os.Mkdir(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkHostKey(filepath.Join(dir, "known_hosts.json"), Node{ID: "n1"}, newPublicKey(t)); err == nil {
+	if err := checkHostKey(dir, Node{ID: "n1"}, newPublicKey(t)); err == nil {
 		t.Error("a key was saved in a read-only directory")
 	}
 	if _, err := loadHostKey(filepath.Join(dir, "host_key")); err == nil {

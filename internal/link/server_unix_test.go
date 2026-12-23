@@ -56,8 +56,8 @@ func TestRequestsDuringACommandAreRefused(t *testing.T) {
 	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.WindowChange(40, 120); err != nil {
-		t.Errorf("window change: %v", err)
+	if err := session.Setenv("LANG", "C"); err == nil {
+		t.Error("a request during the command was accepted")
 	}
 	if err := session.Wait(); err != nil {
 		t.Errorf("the command was disturbed: %v", err)
