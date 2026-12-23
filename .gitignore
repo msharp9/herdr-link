@@ -31,3 +31,6 @@ Thumbs.db
 
 # Beads / Dolt files (added by bd init)
 *.db
+
+# Never commit git hooks.
+.beads/hooks/
