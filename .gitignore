@@ -34,3 +34,6 @@ Thumbs.db
 
 # Never commit git hooks.
 .beads/hooks/
+
+# Builds
+/dist/
