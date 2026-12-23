@@ -1,6 +1,7 @@
-package main
+package link
 
 import (
+	"log"
 	"os/exec"
 	"syscall"
 	"unsafe"
@@ -19,8 +20,16 @@ type processTree struct{ job windows.Handle }
 
 // contain puts the command in a job object, so killing the job ends everything it started.
 // BREAKAWAY_OK lets a program that asks to outlive its caller do so, as herdr-core's server
-// must when a connecting client starts it.
-func contain(command *exec.Cmd) (processTree, error) {
+// must when a connecting client starts it. Without a job, only the command itself ends.
+func contain(command *exec.Cmd, logger *log.Logger) processTree {
+	tree, err := newJob(command)
+	if err != nil {
+		logger.Printf("can't contain %s, so only it ends on hang-up: %v", command.Path, err)
+	}
+	return tree
+}
+
+func newJob(command *exec.Cmd) (processTree, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return processTree{}, err
@@ -45,6 +54,14 @@ func contain(command *exec.Cmd) (processTree, error) {
 	return processTree{job: job}, nil
 }
 
-func (tree processTree) kill() { _ = windows.TerminateJobObject(tree.job, 1) }
+func (tree processTree) kill() {
+	if tree.job != 0 {
+		_ = windows.TerminateJobObject(tree.job, 1)
+	}
+}
 
-func (tree processTree) close() { _ = windows.CloseHandle(tree.job) }
+func (tree processTree) close() {
+	if tree.job != 0 {
+		_ = windows.CloseHandle(tree.job)
+	}
+}

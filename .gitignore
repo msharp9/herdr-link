@@ -35,5 +35,7 @@ Thumbs.db
 # Never commit git hooks.
 .beads/hooks/
 
-# Builds
-/dist/
+# Build and test output
+/bin/
+coverage.out
+*.test

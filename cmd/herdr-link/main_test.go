@@ -1,0 +1,119 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/msharp9/herdr-link/internal/link"
+)
+
+type stubTailscale struct {
+	status link.Tailnet
+	err    error
+}
+
+func (s stubTailscale) Status(context.Context) (link.Tailnet, error) { return s.status, s.err }
+
+func (s stubTailscale) Whois(context.Context, string) (link.Caller, error) {
+	return link.Caller{}, errors.New("not used")
+}
+
+func testEnvironment(t *testing.T, port string, tailscale link.Tailscale) environment {
+	t.Helper()
+	dir := t.TempDir()
+	return environment{
+		portSetting: port,
+		configDir:   func() (string, error) { return dir, nil },
+		tailscale:   tailscale,
+		stdin:       strings.NewReader(""),
+		stdout:      io.Discard,
+		stderr:      io.Discard,
+	}
+}
+
+func TestUsage(t *testing.T) {
+	t.Parallel()
+	tests := [][]string{nil, {"serve", "extra"}, {"dial", "pc"}, {"other"}, {"serve", "--nope"}}
+	for _, args := range tests {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			if _, err := run(context.Background(), args, testEnvironment(t, "", nil)); !errors.Is(err, errUsage) {
+				t.Errorf("%v: %v, want usage", args, err)
+			}
+		})
+	}
+}
+
+func TestPortSettings(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		args    []string
+		setting string
+	}{
+		{"flag over environment", []string{"dial", "--port", "22", "pc", "true"}, "2300"},
+		{"environment", []string{"serve"}, "22"},
+		{"not a number", []string{"serve", "--port", "ssh"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := run(context.Background(), tt.args, testEnvironment(t, tt.setting, nil))
+			if err == nil || errors.Is(err, errUsage) {
+				t.Errorf("%v with %q: %v, want a port error", tt.args, tt.setting, err)
+			}
+		})
+	}
+}
+
+func TestNoConfigDirectory(t *testing.T) {
+	t.Parallel()
+	env := testEnvironment(t, "", nil)
+	env.configDir = func() (string, error) { return "", errors.New("no home") }
+	if _, err := run(context.Background(), []string{"serve"}, env); err == nil {
+		t.Error("serve started without a configuration directory")
+	}
+}
+
+func TestCommandsReachTailscale(t *testing.T) {
+	t.Parallel()
+	down := stubTailscale{err: errors.New("tailscale stopped")}
+	for _, args := range [][]string{{"serve"}, {"dial", "pc", "true"}} {
+		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
+			if _, err := run(context.Background(), args, testEnvironment(t, "", down)); err == nil || !strings.Contains(err.Error(), "tailscale stopped") {
+				t.Errorf("%v: %v", args, err)
+			}
+		})
+	}
+}
+
+func TestServeStopsWithContext(t *testing.T) {
+	t.Parallel()
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(free.Addr().(*net.TCPAddr).Port)
+	_ = free.Close()
+	up := stubTailscale{status: link.Tailnet{Self: link.Node{TailscaleIPs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := run(ctx, []string{"serve", "--port", port}, testEnvironment(t, "", up)); !errors.Is(err, context.Canceled) {
+		t.Errorf("serve = %v, want it to stop with its context", err)
+	}
+}
+
+func TestExecuteReportsErrors(t *testing.T) {
+	t.Parallel()
+	var stderr strings.Builder
+	if status := execute(nil, &stderr); status != 1 || !strings.Contains(stderr.String(), "usage") {
+		t.Errorf("execute = %d, %q", status, stderr.String())
+	}
+}

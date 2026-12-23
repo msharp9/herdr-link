@@ -1,4 +1,4 @@
-package main
+package link
 
 import (
 	"encoding/json"
@@ -10,20 +10,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func knownHostsPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, "herdr-link", "known_hosts.json")
-}
-
 // checkHostKey trusts a computer's link key the first time it is seen, by its Tailscale node, so a
 // program another account starts on the link's port while the link is down is refused.
-func checkHostKey(path string, peer node, key ssh.PublicKey) error {
-	if path == "" {
-		return errors.New("no configuration directory for known host keys")
-	}
+func checkHostKey(path string, peer Node, key ssh.PublicKey) error {
 	known := map[string]string{}
 	if saved, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(saved, &known); err != nil {
@@ -40,14 +29,11 @@ func checkHostKey(path string, peer node, key ssh.PublicKey) error {
 		return fmt.Errorf("%s presented a different link key than before. If herdr-link was reinstalled there, remove %q from %s", peer.HostName, peer.ID, path)
 	}
 	known[peer.ID] = presented
-	return writeFileAtomically(path, known)
+	return saveKnownHosts(path, known)
 }
 
-func writeFileAtomically(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
+func saveKnownHosts(path string, known map[string]string) error {
+	data, _ := json.MarshalIndent(known, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -55,9 +41,9 @@ func writeFileAtomically(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temporary.Name())
+	defer func() { _ = os.Remove(temporary.Name()) }()
 	if _, err := temporary.Write(data); err != nil {
-		temporary.Close()
+		_ = temporary.Close()
 		return err
 	}
 	if err := temporary.Close(); err != nil {

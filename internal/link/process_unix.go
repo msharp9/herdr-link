@@ -1,8 +1,9 @@
 //go:build !windows
 
-package main
+package link
 
 import (
+	"log"
 	"os"
 	"os/exec"
 	"syscall"
@@ -20,8 +21,8 @@ func shellCommand(line string) *exec.Cmd {
 
 type processTree struct{ group int }
 
-func contain(command *exec.Cmd) (processTree, error) {
-	return processTree{group: command.Process.Pid}, nil
+func contain(command *exec.Cmd, _ *log.Logger) processTree {
+	return processTree{group: command.Process.Pid}
 }
 
 func (tree processTree) kill() { _ = syscall.Kill(-tree.group, syscall.SIGKILL) }

@@ -25,8 +25,8 @@ the link, as the user running it. Only use it on a tailnet where that's acceptab
 On each computer, with Tailscale signed in and [herdr-core](https://herdr.dev/core/) installed:
 
 ```bash
-go build -o dist/ .
-dist/herdr-link serve                     # leave it running
+go build -o bin/ ./cmd/herdr-link
+bin/herdr-link serve                      # leave it running
 ```
 
 Then, on each computer, add the others to herdr. Use the name Tailscale shows for the computer:
@@ -63,9 +63,24 @@ bd hooks install
 
 Re-run `bd hooks install` after any `uvx prek install`: prek rewrites the hook and drops beads' section.
 
+### Tests
+
+```bash
+go test -race ./...
+```
+
+CI fails if coverage drops below 95%; check it with `go test -cover ./...`.
+
 ### Linting
 
-Run every hook against the whole repo:
+Install [golangci-lint](https://golangci-lint.run/welcome/install/), then:
+
+```bash
+go vet ./...
+golangci-lint run
+```
+
+Run every git hook against the whole repo:
 ```bash
 uvx prek run --all-files
 ```

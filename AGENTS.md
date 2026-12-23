@@ -9,7 +9,9 @@ herdr-link: Link your computers' herdr-cores over Tailscale, without SSH keys
   it or anywhere else.
 - **No comments in code.** Names and structure carry the meaning. A comment is only for something the
   code can't say, such as a workaround for an upstream bug, and has to justify itself.
-- **API docs in the language's own format are documentation, not comments**: write them for its doc tool.
+- **Doc comments are documentation, not comments**: write them for `go doc`, with `Example` functions.
+- **Tests run in parallel**: call `t.Parallel()` in each test and subtest unless it uses `t.Setenv` or
+  `t.Chdir`, and write files under `t.TempDir()`, never into the checkout.
 - **Pin third-party code by commit SHA** with the version in a trailing comment; update prek revs with
   `uvx prek autoupdate --freeze`.
 - **Keep notes in beads, not docs.** Docs are for users.

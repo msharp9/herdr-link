@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package link
 
 import (
 	"bufio"
@@ -13,7 +13,8 @@ import (
 )
 
 func TestHangUpEndsEverythingTheCommandStarted(t *testing.T) {
-	client := testClient(t)
+	t.Parallel()
+	client := sshClient(t)
 	session, err := client.NewSession()
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +31,7 @@ func TestHangUpEndsEverythingTheCommandStarted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.Close()
+	_ = client.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if errors.Is(syscall.Kill(child, 0), syscall.ESRCH) {
@@ -40,4 +41,25 @@ func TestHangUpEndsEverythingTheCommandStarted(t *testing.T) {
 	}
 	_ = syscall.Kill(child, syscall.SIGKILL)
 	t.Errorf("process %d the command started kept running after the caller hung up", child)
+}
+
+func TestRequestsDuringACommandAreRefused(t *testing.T) {
+	t.Parallel()
+	session, err := sshClient(t).NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, _ := session.StdoutPipe()
+	if err := session.Start("echo started; sleep 1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.WindowChange(40, 120); err != nil {
+		t.Errorf("window change: %v", err)
+	}
+	if err := session.Wait(); err != nil {
+		t.Errorf("the command was disturbed: %v", err)
+	}
 }
