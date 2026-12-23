@@ -24,8 +24,9 @@ func dial(name, line string, port int) (int, error) {
 	client, err := ssh.Dial("tcp", net.JoinHostPort(peer.TailscaleIPs[0].String(), strconv.Itoa(port)), &ssh.ClientConfig{
 		User:    "herdr",
 		Timeout: dialTimeout,
-		// Tailscale proves which device holds the address, and findPeer that it is one of ours.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			return checkHostKey(knownHostsPath(), peer, key)
+		},
 	})
 	if err != nil {
 		return 0, err

@@ -64,3 +64,24 @@ func TestOnlySessionsWithCommands(t *testing.T) {
 		t.Error("an interactive shell was accepted")
 	}
 }
+
+func TestLoopbackCallerIsThisComputer(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if !fromThisComputer(server) {
+		t.Error("a connection from this computer's own address was not recognised")
+	}
+}

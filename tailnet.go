@@ -103,15 +103,19 @@ func authorize(self node, who caller) error {
 }
 
 func findPeer(status tailnet, name string) (node, error) {
+	named := false
 	for _, peer := range status.Peer {
 		short, _, _ := strings.Cut(peer.DNSName, ".")
 		if !strings.EqualFold(short, name) {
 			continue
 		}
-		if len(peer.Tags) > 0 || peer.UserID != status.Self.UserID || len(peer.TailscaleIPs) == 0 {
-			return node{}, fmt.Errorf("%s isn't one of your own devices", name)
+		named = true
+		if len(peer.Tags) == 0 && peer.UserID == status.Self.UserID && len(peer.TailscaleIPs) > 0 {
+			return peer, nil
 		}
-		return peer, nil
+	}
+	if named {
+		return node{}, fmt.Errorf("%s isn't one of your own devices", name)
 	}
 	return node{}, fmt.Errorf("no device named %s on the tailnet", name)
 }

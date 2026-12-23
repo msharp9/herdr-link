@@ -40,6 +40,12 @@ func TestFindPeerOnlyOwnDevices(t *testing.T) {
 		"b": {DNSName: "friend.example.ts.net.", UserID: 2, TailscaleIPs: address},
 		"c": {DNSName: "server.example.ts.net.", UserID: 1, Tags: []string{"tag:x"}, TailscaleIPs: address},
 	}}
+	status.Peer["d"] = node{DNSName: "pc.other-tailnet.ts.net.", UserID: 3, TailscaleIPs: address}
+	for range 50 {
+		if _, err := findPeer(status, "pc"); err != nil {
+			t.Fatalf("a shared-in device with the same name hid ours: %v", err)
+		}
+	}
 	for name, want := range map[string]bool{"pc": true, "PC": true, "friend": false, "server": false, "absent": false} {
 		if _, err := findPeer(status, name); (err == nil) != want {
 			t.Errorf("%s: found=%v, want %v", name, err == nil, want)

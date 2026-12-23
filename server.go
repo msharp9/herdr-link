@@ -17,7 +17,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const handshakeTimeout = 20 * time.Second
+const (
+	handshakeTimeout = 20 * time.Second
+	waitDelay        = 5 * time.Second
+	maxCallerChecks  = 8
+	firstAcceptRetry = 50 * time.Millisecond
+	lastAcceptRetry  = time.Second
+)
 
 func serve(port int) error {
 	status, err := tailnetStatus()
@@ -34,12 +40,27 @@ func serve(port int) error {
 		return err
 	}
 	log.Printf("listening on %s for your own devices", address)
+	checks := make(chan struct{}, maxCallerChecks)
+	retry := firstAcceptRetry
 	for {
 		conn, err := listener.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return err
 		}
-		go handle(conn, status.Self, signer)
+		if err != nil {
+			log.Printf("accept: %v; retrying in %v", err, retry)
+			time.Sleep(retry)
+			retry = min(retry*2, lastAcceptRetry)
+			continue
+		}
+		retry = firstAcceptRetry
+		select {
+		case checks <- struct{}{}:
+			go handle(conn, signer, checks)
+		default:
+			log.Printf("refused %s: too many callers being checked", conn.RemoteAddr())
+			_ = conn.Close()
+		}
 	}
 }
 
@@ -71,17 +92,36 @@ func hostKey() (ssh.Signer, error) {
 	return ssh.NewSignerFromKey(private)
 }
 
-func handle(conn net.Conn, self node, signer ssh.Signer) {
+func handle(conn net.Conn, signer ssh.Signer, checks <-chan struct{}) {
 	defer conn.Close()
-	who, err := whois(conn.RemoteAddr().String())
-	if err == nil {
-		err = authorize(self, who)
-	}
+	who, err := admit(conn)
+	<-checks
 	if err != nil {
 		log.Printf("refused %s: %v", conn.RemoteAddr(), err)
 		return
 	}
 	serveSSH(conn, who.Node.Name, signer)
+}
+
+func admit(conn net.Conn) (caller, error) {
+	if fromThisComputer(conn) {
+		return caller{}, errors.New("the caller is this computer itself")
+	}
+	status, err := tailnetStatus()
+	if err != nil {
+		return caller{}, err
+	}
+	who, err := whois(conn.RemoteAddr().String())
+	if err != nil {
+		return caller{}, err
+	}
+	return who, authorize(status.Self, who)
+}
+
+func fromThisComputer(conn net.Conn) bool {
+	remote, remoteOK := conn.RemoteAddr().(*net.TCPAddr)
+	local, localOK := conn.LocalAddr().(*net.TCPAddr)
+	return !remoteOK || !localOK || remote.IP.Equal(local.IP)
 }
 
 func serveSSH(conn net.Conn, name string, signer ssh.Signer) {
@@ -147,6 +187,7 @@ func runCommand(line string, channel ssh.Channel, requests <-chan *ssh.Request) 
 	command := shellCommand(line)
 	command.Dir, _ = os.UserHomeDir()
 	command.Stdout, command.Stderr = channel, channel.Stderr()
+	command.WaitDelay = waitDelay
 	stdin, err := command.StdinPipe()
 	if err == nil {
 		err = command.Start()
@@ -155,6 +196,11 @@ func runCommand(line string, channel ssh.Channel, requests <-chan *ssh.Request) 
 		fmt.Fprintln(channel.Stderr(), "herdr-link:", err)
 		return 127
 	}
+	tree, err := contain(command)
+	if err != nil {
+		log.Printf("can't contain %q, so only it ends on hang-up: %v", line, err)
+	}
+	defer tree.close()
 	finished := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(stdin, channel)
@@ -167,6 +213,7 @@ func runCommand(line string, channel ssh.Channel, requests <-chan *ssh.Request) 
 		select {
 		case <-finished:
 		default:
+			tree.kill()
 			_ = command.Process.Kill()
 		}
 	}()
