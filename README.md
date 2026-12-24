@@ -4,8 +4,8 @@ Link your computers' [herdr](https://herdr.dev) cores over [Tailscale](https://t
 SSH keys. Every computer you sign in to Tailscale with can open and steer the agents running on the
 others, from the herdr app or the herdr phone app.
 
-Status: early. It works between macOS and Windows; installers and automatic discovery are still to
-come.
+Status: early. It works between macOS and Windows; finding your other computers automatically is
+still to come.
 
 ## How it works
 
@@ -30,20 +30,46 @@ was built here from the tagged source:
 gh attestation verify herdr-link-darwin-arm64 --repo msharp9/herdr-link
 ```
 
+## Install
+
+On each computer, with Tailscale signed in. No administrator rights are needed.
+
+macOS (or Linux with a systemd user session):
+
+```bash
+curl -fsSL https://github.com/msharp9/herdr-link/releases/latest/download/install.sh | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm https://github.com/msharp9/herdr-link/releases/latest/download/install.ps1 | iex
+```
+
+The installer downloads herdr-link from the same release and checks it against `checksums.txt`,
+installs [herdr-core](https://herdr.dev/core/) if it's missing, and runs `herdr-link serve` at login:
+a LaunchAgent on macOS, a systemd user unit on Linux, a scheduled task on Windows. Running it again
+updates herdr-link. The first time, macOS or Windows asks whether herdr-link may accept incoming
+connections: allow it. The desktop app is separate: [herdr.dev/download](https://herdr.dev/download/).
+
+| Setting | What it does |
+|---|---|
+| `HERDR_LINK_PORT` | The link's port (default 2222; 22 is refused) |
+| `HERDR_LINK_NO_SERVICE=1` | Install only; don't run it at login |
+| `HERDR_LINK_SKIP_CORE=1` | Don't install herdr-core |
+
+Logs: `~/Library/Logs/herdr-link.log` on macOS, `~/.local/state/herdr-link/herdr-link.log` on
+Linux, `%LOCALAPPDATA%\herdr-link\herdr-link.log` on Windows.
+
 ## Use
 
-On each computer, with Tailscale signed in and [herdr-core](https://herdr.dev/core/) installed:
+Add your other computers to herdr. Use the name Tailscale shows for the computer:
 
 ```bash
-go build -o bin/ ./cmd/herdr-link
-bin/herdr-link serve                      # leave it running
+hc machine add --name pc --via "$HOME/.local/bin/herdr-link dial pc"
 ```
 
-Then, on each computer, add the others to herdr. Use the name Tailscale shows for the computer:
-
-```bash
-hc machine add --name pc --via "/path/to/herdr-link dial pc"
-```
+On Windows the path is `%LOCALAPPDATA%\Programs\herdr-link\herdr-link.exe`.
 
 In the herdr phone app, add each computer by its Tailscale name, port 2222. Any username works.
 

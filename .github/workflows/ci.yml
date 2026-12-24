@@ -74,3 +74,29 @@ jobs:
           GOOS: ${{ matrix.goos }}
         with:
           version: v2.15.0
+
+  install-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test install.sh
+        if: runner.os != 'Windows'
+        run: scripts/test-install.sh
+      - name: Build a release to install
+        if: runner.os == 'Windows'
+        shell: bash
+        run: scripts/build-release.sh v9.9.9-test release-test
+      - name: Test install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: scripts/test-install.ps1 -Release release-test
