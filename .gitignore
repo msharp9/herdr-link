@@ -39,3 +39,4 @@ Thumbs.db
 /bin/
 coverage.out
 *.test
+/dist/
