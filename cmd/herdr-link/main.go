@@ -2,6 +2,7 @@
 //
 //	herdr-link serve [--port N]          accept your other devices on this computer's Tailscale address
 //	herdr-link dial [--port N] HOST CMD  run CMD on another computer (for hc machine add --via)
+//	herdr-link version                   print the version
 //
 // The port defaults to 2222, or HERDR_LINK_PORT. Port 22 is refused.
 package main
@@ -21,7 +22,9 @@ import (
 	"github.com/msharp9/herdr-link/internal/link"
 )
 
-var errUsage = errors.New("usage: herdr-link serve [--port N] | herdr-link dial [--port N] HOST COMMAND")
+var errUsage = errors.New("usage: herdr-link serve [--port N] | herdr-link dial [--port N] HOST COMMAND | herdr-link version")
+
+var version = "dev"
 
 type environment struct {
 	portSetting string
@@ -61,6 +64,10 @@ func execute(args []string, stderr io.Writer) int {
 func run(ctx context.Context, args []string, env environment) (int, error) {
 	if len(args) == 0 {
 		return 0, errUsage
+	}
+	if len(args) == 1 && args[0] == "version" {
+		_, err := fmt.Fprintln(env.stdout, version)
+		return 0, err
 	}
 	flags := flag.NewFlagSet("herdr-link "+args[0], flag.ContinueOnError)
 	flags.SetOutput(env.stderr)

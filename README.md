@@ -20,6 +20,16 @@ it to reach that computer.
 Anyone signed in to your Tailscale account on any device can run commands on every computer running
 the link, as the user running it. Only use it on a tailnet where that's acceptable.
 
+## Download
+
+Each [release](https://github.com/msharp9/herdr-link/releases) has binaries for macOS, Windows and
+Linux (amd64 and arm64), a `checksums.txt`, and a GitHub build attestation. To check that a binary
+was built here from the tagged source:
+
+```bash
+gh attestation verify herdr-link-darwin-arm64 --repo msharp9/herdr-link
+```
+
 ## Use
 
 On each computer, with Tailscale signed in and [herdr-core](https://herdr.dev/core/) installed:

@@ -117,3 +117,13 @@ func TestExecuteReportsErrors(t *testing.T) {
 		t.Errorf("execute = %d, %q", status, stderr.String())
 	}
 }
+
+func TestVersion(t *testing.T) {
+	t.Parallel()
+	env := testEnvironment(t, "", nil)
+	var stdout strings.Builder
+	env.stdout = &stdout
+	if status, err := run(context.Background(), []string{"version"}, env); err != nil || status != 0 || stdout.String() != version+"\n" {
+		t.Errorf("version = %d, %v, %q", status, err, stdout.String())
+	}
+}
