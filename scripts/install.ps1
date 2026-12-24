@@ -57,7 +57,7 @@
     Save-Url "$releaseUrl/checksums.txt" (Join-Path $download 'checksums.txt')
     Save-Url "$releaseUrl/$asset" (Join-Path $download $asset)
     $expected = Get-Content (Join-Path $download 'checksums.txt') |
-      ForEach-Object { $fields = $_ -split '\s+'; if ($fields[1] -eq $asset) { $fields[0] } } |
+      ForEach-Object { $fields = $_ -split '\s+'; if ($fields.Count -ge 2 -and $fields[1].TrimStart('*') -eq $asset) { $fields[0] } } |
       Select-Object -First 1
     if (-not $expected) { throw "checksums.txt has no entry for $asset" }
     if ((Get-Sha256 (Join-Path $download $asset)) -ne $expected) {

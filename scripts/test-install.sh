@@ -63,6 +63,12 @@ refuses_port_22() {
   ! install HERDR_LINK_PORT=22 && grep -q "port 22" "$work/out"
 }
 
+accepts_binary_mode_checksums() {
+  cp -R "$work/release" "$work/binary-mode"
+  sed 's/  / */' "$work/release/checksums.txt" >"$work/binary-mode/checksums.txt"
+  install HERDR_LINK_RELEASE_URL="file://$work/binary-mode" HERDR_LINK_NO_SERVICE=1
+}
+
 refuses_non_number() {
   ! install HERDR_LINK_PORT=ssh
 }
@@ -91,6 +97,7 @@ esac
 check "a reinstall replaces the binary" reinstall_replaces
 check "port 22 is refused" refuses_port_22
 check "a port that isn't a number is refused" refuses_non_number
+check "checksums written in binary mode (hash *name) are read" accepts_binary_mode_checksums
 check "a binary that doesn't match its checksum is not installed" refuses_tampered_binary
 
 if [ "$failures" -ne 0 ]; then

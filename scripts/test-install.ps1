@@ -25,6 +25,7 @@ function Install([hashtable]$settings) {
   }
   foreach ($key in $settings.Keys) { $environment[$key] = $settings[$key] }
   foreach ($key in $environment.Keys) { [Environment]::SetEnvironmentVariable($key, $environment[$key]) }
+  $ErrorActionPreference = 'Continue'
   try {
     $output = powershell -NoProfile -ExecutionPolicy Bypass -File $installer 2>&1 | Out-String
     $script:lastOutput = $output

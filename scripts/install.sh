@@ -52,7 +52,7 @@ trap 'rm -rf "$download"' EXIT
 echo "Downloading $asset from $release_url"
 curl -fsSL "$release_url/checksums.txt" -o "$download/checksums.txt" || fail "couldn't download checksums.txt"
 curl -fsSL "$release_url/$asset" -o "$download/$asset" || fail "couldn't download $asset"
-expected=$(awk -v name="$asset" '$2 == name { print $1 }' "$download/checksums.txt")
+expected=$(awk -v name="$asset" '{ sub(/^\*/, "", $2) } $2 == name { print $1 }' "$download/checksums.txt")
 [ -n "$expected" ] || fail "checksums.txt has no entry for $asset"
 [ "$(sha256 "$download/$asset")" = "$expected" ] || fail "$asset doesn't match its checksum; nothing was installed"
 
