@@ -75,7 +75,11 @@
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     }
     if (Test-Path $link) {
-      Move-Item $link (Join-Path $dir ("herdr-link.old-" + [DateTime]::UtcNow.Ticks + ".exe"))
+      try {
+        Remove-Item $link -Force
+      } catch {
+        Move-Item $link (Join-Path $dir ("herdr-link.old-" + [DateTime]::UtcNow.Ticks + ".exe"))
+      }
     }
     Move-Item (Join-Path $download $asset) $link
   } finally {

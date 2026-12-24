@@ -53,6 +53,7 @@ Check 'replaces a binary that is running' {
       @(Get-ChildItem (Join-Path $work 'bin') -Filter 'herdr-link.old-*.exe').Count -eq 1
   } finally {
     Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue
+    $holder.WaitForExit()
   }
 }
 
