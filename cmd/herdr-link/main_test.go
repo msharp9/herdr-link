@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,7 +41,7 @@ func testEnvironment(t *testing.T, port string, tailscale link.Tailscale) enviro
 
 func TestUsage(t *testing.T) {
 	t.Parallel()
-	tests := [][]string{nil, {"serve", "extra"}, {"dial", "pc"}, {"other"}, {"serve", "--nope"}}
+	tests := [][]string{nil, {"serve", "extra"}, {"dial", "pc"}, {"other"}, {"serve", "--nope"}, {"dial", "--log", "x", "pc", "true"}}
 	for _, args := range tests {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
@@ -125,5 +127,32 @@ func TestVersion(t *testing.T) {
 	env.stdout = &stdout
 	if status, err := run(context.Background(), []string{"version"}, env); err != nil || status != 0 || stdout.String() != version+"\n" {
 		t.Errorf("version = %d, %v, %q", status, err, stdout.String())
+	}
+}
+
+func TestServeLogsToFile(t *testing.T) {
+	t.Parallel()
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(free.Addr().(*net.TCPAddr).Port)
+	_ = free.Close()
+	up := stubTailscale{status: link.Tailnet{Self: link.Node{TailscaleIPs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	path := filepath.Join(t.TempDir(), "logs", "herdr-link.log")
+	if _, err := run(ctx, []string{"serve", "--port", port, "--log", path}, testEnvironment(t, "", up)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("serve = %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !strings.Contains(string(got), "listening on 127.0.0.1:"+port) {
+		t.Errorf("log = %q, %v", got, err)
+	}
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(ctx, []string{"serve", "--log", filepath.Join(blocked, "x.log")}, testEnvironment(t, "", up)); err == nil {
+		t.Error("serve started with a log it couldn't open")
 	}
 }

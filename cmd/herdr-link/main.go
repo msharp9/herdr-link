@@ -1,10 +1,11 @@
 // Command herdr-link connects your computers' herdr-cores over Tailscale, without SSH keys.
 //
-//	herdr-link serve [--port N]          accept your other devices on this computer's Tailscale address
-//	herdr-link dial [--port N] HOST CMD  run CMD on another computer (for hc machine add --via)
-//	herdr-link version                   print the version
+//	herdr-link serve [--port N] [--log FILE]  accept your other devices on this computer's Tailscale address
+//	herdr-link dial [--port N] HOST CMD       run CMD on another computer (for hc machine add --via)
+//	herdr-link version                        print the version
 //
-// The port defaults to 2222, or HERDR_LINK_PORT. Port 22 is refused.
+// The port defaults to 2222, or HERDR_LINK_PORT. Port 22 is refused. serve logs to standard error,
+// or appends to FILE: past 10 MiB it moves to FILE.old and a new one starts.
 package main
 
 import (
@@ -22,7 +23,7 @@ import (
 	"github.com/msharp9/herdr-link/internal/link"
 )
 
-var errUsage = errors.New("usage: herdr-link serve [--port N] | herdr-link dial [--port N] HOST COMMAND | herdr-link version")
+var errUsage = errors.New("usage: herdr-link serve [--port N] [--log FILE] | herdr-link dial [--port N] HOST COMMAND | herdr-link version")
 
 var version = "dev"
 
@@ -72,12 +73,13 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 	flags := flag.NewFlagSet("herdr-link "+args[0], flag.ContinueOnError)
 	flags.SetOutput(env.stderr)
 	port := flags.String("port", env.portSetting, fmt.Sprintf("TCP port of the link (default %d, or $%s)", link.DefaultPort, link.PortEnv))
+	logPath := flags.String("log", "", "append serve's log to FILE")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 0, errUsage
 	}
 	rest := flags.Args()
 	command := args[0]
-	if (command != "serve" || len(rest) != 0) && (command != "dial" || len(rest) != 2) {
+	if (command != "serve" || len(rest) != 0) && (command != "dial" || len(rest) != 2 || *logPath != "") {
 		return 0, errUsage
 	}
 	linkPort, err := link.ParsePort(*port)
@@ -90,7 +92,16 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 	}
 	configDir := filepath.Join(base, "herdr-link")
 	if command == "serve" {
-		server := link.Server{Tailscale: env.tailscale, ConfigDir: configDir, Port: linkPort, Log: log.New(env.stderr, "", log.LstdFlags)}
+		logs := env.stderr
+		if *logPath != "" {
+			file, err := link.OpenLog(*logPath)
+			if err != nil {
+				return 0, err
+			}
+			defer func() { _ = file.Close() }()
+			logs = file
+		}
+		server := link.Server{Tailscale: env.tailscale, ConfigDir: configDir, Port: linkPort, Log: log.New(logs, "", log.LstdFlags)}
 		return 0, server.Run(ctx)
 	}
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: linkPort}

@@ -14,4 +14,7 @@ for target in "${targets[@]}"; do
   CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath \
     -ldflags "-s -w -X main.version=$version" -o "$output/$name" ./cmd/herdr-link
 done
-(cd "$output" && sha256sum herdr-link-* > checksums.txt)
+for installer in install.sh install.ps1; do
+  sed "s/@VERSION@/$version/g" "scripts/$installer" > "$output/$installer"
+done
+(cd "$output" && sha256sum herdr-link-* install.sh install.ps1 > checksums.txt)
