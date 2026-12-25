@@ -86,7 +86,7 @@
     Remove-Item -Recurse -Force $download -ErrorAction SilentlyContinue
   }
   Write-Host "  - Downloaded $asset and checked it against checksums.txt"
-  Write-Host "  - Installed at $link"
+  Write-Host "  - Installed $(& $link version) at $link"
 
   $core = Get-Command herdr-core -ErrorAction SilentlyContinue
   $installedCore = Join-Path $env:LOCALAPPDATA 'Programs\herdr-core\herdr-core.exe'
@@ -95,11 +95,15 @@
   } elseif ($env:HERDR_LINK_SKIP_CORE -eq '1') {
     Write-Host '  - herdr-core: not installed (HERDR_LINK_SKIP_CORE=1)'
   } else {
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "irm $coreInstaller | iex" *> $null
-    if ($LASTEXITCODE -eq 0) {
-      Write-Host '  - herdr-core: installed from herdr.dev'
+    $coreLog = Join-Path $env:LOCALAPPDATA 'herdr-link\herdr-core-install.log'
+    New-Item -ItemType Directory -Force -Path (Split-Path $coreLog) | Out-Null
+    $coreInstall = Start-Process -FilePath 'powershell' -NoNewWindow -Wait -PassThru `
+      -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "irm $coreInstaller | iex" `
+      -RedirectStandardOutput $coreLog -RedirectStandardError "$coreLog.err"
+    if ($coreInstall.ExitCode -eq 0) {
+      Write-Host "  - herdr-core: installed from herdr.dev (its output: $coreLog)"
     } else {
-      Write-Warning "herdr-core didn't install. Install it from https://herdr.dev/core/, then run this again"
+      Write-Warning "herdr-core didn't install (see $coreLog and $coreLog.err). Install it from https://herdr.dev/core/, then run this again"
     }
   }
 
@@ -132,5 +136,5 @@
   Write-Host '  1. If Windows asks whether herdr-link may communicate on networks, allow it.'
   Write-Host "  2. In the herdr phone app, add this computer with port $port."
   Write-Host '  3. The herdr desktop app, if you want it here: https://herdr.dev/download/'
-  Write-Host 
+  Write-Host ''
 }

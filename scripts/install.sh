@@ -67,17 +67,21 @@ mv -f "$download/$asset" "$bin_dir/herdr-link.new"
 mv -f "$bin_dir/herdr-link.new" "$bin_dir/herdr-link"
 link="$bin_dir/herdr-link"
 echo "  - Downloaded $asset and checked it against checksums.txt"
-echo "  - Installed at $link"
+echo "  - Installed $("$link" version) at $link"
 
 if command -v herdr-core >/dev/null 2>&1 || [ -x "$HOME/.local/bin/herdr-core" ]; then
   echo "  - herdr-core: already installed"
 elif [ "${HERDR_LINK_SKIP_CORE:-}" = 1 ]; then
   echo "  - herdr-core: not installed (HERDR_LINK_SKIP_CORE=1)"
-elif curl -fsSL "$core_installer" -o "$download/herdr-core-install.sh" &&
-  sh "$download/herdr-core-install.sh" >"$download/herdr-core-install.log" 2>&1; then
-  echo "  - herdr-core: installed from herdr.dev"
 else
-  echo "  - herdr-core: DIDN'T INSTALL. Install it from https://herdr.dev/core/, then run this again" >&2
+  core_log="$HOME/.local/state/herdr-link/herdr-core-install.log"
+  mkdir -p "$(dirname "$core_log")"
+  if curl -fsSL "$core_installer" -o "$download/herdr-core-install.sh" &&
+    sh "$download/herdr-core-install.sh" >"$core_log" 2>&1; then
+    echo "  - herdr-core: installed from herdr.dev (its output: $core_log)"
+  else
+    echo "  - herdr-core: DIDN'T INSTALL (see $core_log). Install it from https://herdr.dev/core/, then run this again" >&2
+  fi
 fi
 
 if [ "${HERDR_LINK_NO_SERVICE:-}" = 1 ]; then

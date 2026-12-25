@@ -119,9 +119,9 @@ func authorize(self Node, who Caller) error {
 	case who.Node.StableID == self.ID:
 		return errors.New("the caller is this computer itself")
 	case len(who.Node.Tags) > 0:
-		return fmt.Errorf("%s is a tagged device", who.Node.Name)
+		return fmt.Errorf("%s is a tagged device", shortName(who.Node.Name))
 	case who.UserProfile.ID != self.UserID:
-		return fmt.Errorf("%s is signed in as someone else", who.Node.Name)
+		return fmt.Errorf("%s is signed in as someone else", shortName(who.Node.Name))
 	}
 	return nil
 }
