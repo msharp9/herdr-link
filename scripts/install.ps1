@@ -92,6 +92,9 @@
   if ($env:HERDR_LINK_SKIP_CORE -ne '1' -and -not $core -and -not (Test-Path $installedCore)) {
     Write-Host 'Installing herdr-core from herdr.dev'
     powershell -NoProfile -ExecutionPolicy Bypass -Command "irm $coreInstaller | iex"
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning "herdr-core didn't install; install it from https://herdr.dev/core/ and run this again"
+    }
   }
 
   if ($env:HERDR_LINK_NO_SERVICE -eq '1') {
@@ -101,15 +104,18 @@
 
   $log = Join-Path $env:LOCALAPPDATA 'herdr-link\herdr-link.log'
   $launcher = Join-Path $dir 'herdr-link.vbs'
-  Set-Content -Path $launcher -Encoding ASCII -Value @(
+  Set-Content -Path $launcher -Encoding Unicode -Value @(
     'Set shell = CreateObject("WScript.Shell")'
-    "WScript.Quit shell.Run(""""""$link"""" serve --port $port --log """"$log"""""", 0, True)"
+    'Do'
+    "  shell.Run """"""$link"""" serve --port $port --log """"$log"""""", 0, True"
+    '  WScript.Sleep 30000'
+    'Loop'
   )
   $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B //NoLogo `"$launcher`""
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
   $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -Priority 5
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
     -Description 'herdr-link: your other devices reach herdr here over Tailscale' -Force | Out-Null
   Start-ScheduledTask -TaskName $taskName

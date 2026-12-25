@@ -78,11 +78,11 @@ Check 'refuses a binary that does not match its checksum' {
 Check 'registers a sign-in task that serves on the chosen port' {
   $taskName = 'herdr-link'
   try {
-    Install @{ HERDR_LINK_NO_SERVICE = '' } | Out-Null
+    $installed = Install @{ HERDR_LINK_NO_SERVICE = '' }
     $task = Get-ScheduledTask -TaskName $taskName
     $launcher = Get-Content (Join-Path $work 'bin\herdr-link.vbs') -Raw
-    $task.Actions[0].Execute -eq 'wscript.exe' -and $launcher -match 'serve --port 2300 --log' -and
-      $task.Settings.RestartCount -eq 999
+    $installed -and $task.Actions[0].Execute -eq 'wscript.exe' -and $launcher -match 'serve --port 2300 --log' -and
+      $launcher -match '(?s)Do.*shell\.Run.*WScript\.Sleep.*Loop' -and $task.Settings.Priority -eq 5
   } finally {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     Get-CimInstance Win32_Process -Filter "Name = 'herdr-link.exe'" |

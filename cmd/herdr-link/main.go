@@ -5,7 +5,7 @@
 //	herdr-link version                        print the version
 //
 // The port defaults to 2222, or HERDR_LINK_PORT. Port 22 is refused. serve logs to standard error,
-// or appends to FILE, starting a new one past 10 MiB.
+// or appends to FILE: past 10 MiB it moves to FILE.old and a new one starts.
 package main
 
 import (

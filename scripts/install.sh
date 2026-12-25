@@ -9,17 +9,30 @@
 #   HERDR_LINK_RELEASE_URL   where to download from (default: this script's own release)
 set -eu
 
+fail() {
+  echo "herdr-link install: $*" >&2
+  exit 1
+}
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+main() {
 version="@VERSION@"
 release_url=${HERDR_LINK_RELEASE_URL:-https://github.com/msharp9/herdr-link/releases/download/$version}
 port=${HERDR_LINK_PORT:-2222}
 bin_dir=${HERDR_LINK_BIN_DIR:-$HOME/.local/bin}
 label=com.github.msharp9.herdr-link
 core_installer=https://releases.herdr.dev/core/install.sh
-
-fail() {
-  echo "herdr-link install: $*" >&2
-  exit 1
-}
 
 case $port in
   '' | *[!0-9]*) fail "HERDR_LINK_PORT=$port is not a port number" ;;
@@ -39,14 +52,6 @@ case $(uname -m) in
 esac
 asset=herdr-link-$os-$arch
 
-sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
-  else
-    shasum -a 256 "$1" | cut -d' ' -f1
-  fi
-}
-
 download=$(mktemp -d)
 trap 'rm -rf "$download"' EXIT
 echo "Downloading $asset from $release_url"
@@ -65,7 +70,9 @@ echo "Installed $("$link" version) at $link"
 
 if [ "${HERDR_LINK_SKIP_CORE:-}" != 1 ] && ! command -v herdr-core >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/herdr-core" ]; then
   echo "Installing herdr-core from herdr.dev"
-  curl -fsSL "$core_installer" | sh
+  if ! curl -fsSL "$core_installer" -o "$download/herdr-core-install.sh" || ! sh "$download/herdr-core-install.sh"; then
+    echo "herdr-link install: herdr-core didn't install; install it from https://herdr.dev/core/ and run this again" >&2
+  fi
 fi
 
 if [ "${HERDR_LINK_NO_SERVICE:-}" = 1 ]; then
@@ -89,17 +96,17 @@ case $os in
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$link</string>
+    <string>$(xml_escape "$link")</string>
     <string>serve</string>
     <string>--port</string>
     <string>$port</string>
     <string>--log</string>
-    <string>$log</string>
+    <string>$(xml_escape "$log")</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PATH</key><string>$service_path</string>
-    <key>SHELL</key><string>$login_shell</string>
+    <key>PATH</key><string>$(xml_escape "$service_path")</string>
+    <key>SHELL</key><string>$(xml_escape "$login_shell")</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -109,7 +116,12 @@ case $os in
 EOF
     domain="gui/$(id -u)"
     launchctl bootout "$domain/$label" >/dev/null 2>&1 || true
-    launchctl bootstrap "$domain" "$plist"
+    attempt=0
+    until launchctl bootstrap "$domain" "$plist" 2>/dev/null; do
+      attempt=$((attempt + 1))
+      [ "$attempt" -lt 10 ] || fail "launchd didn't load $plist; try: launchctl bootstrap $domain $plist"
+      sleep 1
+    done
     launchctl kickstart -k "$domain/$label"
     echo "Running at login (launchd $label); log: $log"
     echo "If macOS asks whether herdr-link may accept incoming connections, click Allow."
@@ -126,8 +138,8 @@ Description=herdr-link: your other devices reach herdr here over Tailscale
 
 [Service]
 ExecStart="$link" serve --port $port --log "$log"
-Environment=PATH=$service_path
-Environment=SHELL=$login_shell
+Environment="PATH=$service_path"
+Environment="SHELL=$login_shell"
 Restart=always
 RestartSec=30
 
@@ -143,3 +155,6 @@ EOF
 esac
 
 echo "Add this computer in the herdr phone app with port $port. herdr itself: https://herdr.dev/download/"
+}
+
+main "$@"

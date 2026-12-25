@@ -19,6 +19,7 @@ check() {
 }
 
 (cd "$repo" && scripts/build-release.sh v9.9.9-test "$work/release" >/dev/null)
+(cd "$repo" && scripts/build-release.sh v9.9.10-test "$work/newer" >/dev/null)
 
 mkdir -p "$work/fakes"
 for tool in launchctl systemctl loginctl; do
@@ -56,7 +57,19 @@ systemd_starts_it() {
 }
 
 reinstall_replaces() {
-  install HERDR_LINK_NO_SERVICE=1 && "$home/.local/bin/herdr-link" version >/dev/null
+  install HERDR_LINK_RELEASE_URL="file://$work/newer" HERDR_LINK_NO_SERVICE=1 &&
+    [ "$("$home/.local/bin/herdr-link" version)" = v9.9.10-test ]
+}
+
+plist_escapes_paths() {
+  local odd="$work/a&b <c>"
+  install HERDR_LINK_BIN_DIR="$odd" && plutil -lint "$home/Library/LaunchAgents/com.github.msharp9.herdr-link.plist" >/dev/null &&
+    grep -q 'a&amp;b &lt;c&gt;' "$home/Library/LaunchAgents/com.github.msharp9.herdr-link.plist"
+}
+
+unit_quotes_environment() {
+  install HERDR_LINK_BIN_DIR="$work/with space" &&
+    grep -q '^Environment="PATH=.*with space' "$home/.config/systemd/user/herdr-link.service"
 }
 
 refuses_port_22() {
@@ -70,7 +83,7 @@ accepts_binary_mode_checksums() {
 }
 
 refuses_non_number() {
-  ! install HERDR_LINK_PORT=ssh
+  ! install HERDR_LINK_PORT=ssh && grep -q "not a port number" "$work/out"
 }
 
 refuses_tampered_binary() {
@@ -88,13 +101,15 @@ case $(uname -s) in
   Darwin)
     check "the LaunchAgent serves on the chosen port with a log" launch_agent_is_right
     check "launchd loads and restarts it" launchd_loads_it
+    check "paths with XML characters are escaped in the LaunchAgent" plist_escapes_paths
     ;;
   Linux)
     check "the systemd unit serves on the chosen port with a log" systemd_unit_is_right
     check "systemd enables and restarts it" systemd_starts_it
+    check "environment values with spaces are quoted in the unit" unit_quotes_environment
     ;;
 esac
-check "a reinstall replaces the binary" reinstall_replaces
+check "a reinstall replaces the binary with the newer release" reinstall_replaces
 check "port 22 is refused" refuses_port_22
 check "a port that isn't a number is refused" refuses_non_number
 check "checksums written in binary mode (hash *name) are read" accepts_binary_mode_checksums
