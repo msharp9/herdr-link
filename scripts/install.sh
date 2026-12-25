@@ -41,8 +41,8 @@ esac
 [ "$port" -ne 22 ] || fail "port 22 belongs to this computer's own SSH server; choose another"
 
 case $(uname -s) in
-  Darwin) os=darwin ;;
-  Linux) os=linux ;;
+  Darwin) os=darwin os_name=macOS ;;
+  Linux) os=linux os_name=Linux ;;
   *) fail "this installer is for macOS and Linux; on Windows use install.ps1" ;;
 esac
 case $(uname -m) in
@@ -54,7 +54,7 @@ asset=herdr-link-$os-$arch
 
 download=$(mktemp -d)
 trap 'rm -rf "$download"' EXIT
-echo "Downloading $asset from $release_url"
+echo "Installing herdr-link $version for $os_name ($arch)"
 curl -fsSL "$release_url/checksums.txt" -o "$download/checksums.txt" || fail "couldn't download checksums.txt"
 curl -fsSL "$release_url/$asset" -o "$download/$asset" || fail "couldn't download $asset"
 expected=$(awk -v name="$asset" '{ sub(/^\*/, "", $2) } $2 == name { print $1 }' "$download/checksums.txt")
@@ -66,17 +66,22 @@ chmod 755 "$download/$asset"
 mv -f "$download/$asset" "$bin_dir/herdr-link.new"
 mv -f "$bin_dir/herdr-link.new" "$bin_dir/herdr-link"
 link="$bin_dir/herdr-link"
-echo "Installed $("$link" version) at $link"
+echo "  - Downloaded $asset and checked it against checksums.txt"
+echo "  - Installed at $link"
 
-if [ "${HERDR_LINK_SKIP_CORE:-}" != 1 ] && ! command -v herdr-core >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/herdr-core" ]; then
-  echo "Installing herdr-core from herdr.dev"
-  if ! curl -fsSL "$core_installer" -o "$download/herdr-core-install.sh" || ! sh "$download/herdr-core-install.sh"; then
-    echo "herdr-link install: herdr-core didn't install; install it from https://herdr.dev/core/ and run this again" >&2
-  fi
+if command -v herdr-core >/dev/null 2>&1 || [ -x "$HOME/.local/bin/herdr-core" ]; then
+  echo "  - herdr-core: already installed"
+elif [ "${HERDR_LINK_SKIP_CORE:-}" = 1 ]; then
+  echo "  - herdr-core: not installed (HERDR_LINK_SKIP_CORE=1)"
+elif curl -fsSL "$core_installer" -o "$download/herdr-core-install.sh" &&
+  sh "$download/herdr-core-install.sh" >"$download/herdr-core-install.log" 2>&1; then
+  echo "  - herdr-core: installed from herdr.dev"
+else
+  echo "  - herdr-core: DIDN'T INSTALL. Install it from https://herdr.dev/core/, then run this again" >&2
 fi
 
 if [ "${HERDR_LINK_NO_SERVICE:-}" = 1 ]; then
-  echo "Not starting it at login (HERDR_LINK_NO_SERVICE=1). Run: $link serve --port $port"
+  echo "  - Not started at login (HERDR_LINK_NO_SERVICE=1). To run it: $link serve --port $port"
   exit 0
 fi
 
@@ -123,8 +128,9 @@ EOF
       sleep 1
     done
     launchctl kickstart -k "$domain/$label"
-    echo "Running at login (launchd $label); log: $log"
-    echo "If macOS asks whether herdr-link may accept incoming connections, click Allow."
+    echo "  - Runs at login (launchd $label), port $port"
+    echo "  - Log: $log"
+    first_step="If macOS asks whether herdr-link may accept incoming connections, click Allow."
     ;;
   linux)
     systemctl --user show-environment >/dev/null 2>&1 ||
@@ -149,12 +155,18 @@ EOF
     systemctl --user daemon-reload
     systemctl --user enable herdr-link.service >/dev/null
     systemctl --user restart herdr-link.service
-    echo "Running at login (systemd user unit herdr-link); log: $log"
-    echo "To keep it running after you log out: loginctl enable-linger"
+    echo "  - Runs at login (systemd user unit herdr-link), port $port"
+    echo "  - Log: $log"
+    first_step="To keep it running after you log out: loginctl enable-linger"
     ;;
 esac
 
-echo "Add this computer in the herdr phone app with port $port. herdr itself: https://herdr.dev/download/"
+echo
+echo "Next:"
+echo "  1. $first_step"
+echo "  2. In the herdr phone app, add this computer with port $port."
+echo "  3. The herdr desktop app, if you want it here: https://herdr.dev/download/"
+echo
 }
 
 main "$@"

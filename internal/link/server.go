@@ -117,7 +117,7 @@ func (s Server) handle(conn net.Conn, signer ssh.Signer, checks <-chan struct{})
 		s.Log.Printf("refused %s: %v", conn.RemoteAddr(), err)
 		return
 	}
-	s.serveSSH(conn, who.Node.Name, signer)
+	s.serveSSH(conn, shortName(who.Node.Name), signer)
 }
 
 func (s Server) admit(conn net.Conn) (Caller, error) {
@@ -159,8 +159,8 @@ func (s Server) serveSSH(conn net.Conn, name string, signer ssh.Signer) {
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
-	s.Log.Printf("connected: %s", name)
-	defer s.Log.Printf("disconnected: %s", name)
+	s.Log.Printf("%s connected", name)
+	defer s.Log.Printf("%s disconnected", name)
 	go answerKeepalives(requests)
 	for channel := range channels {
 		if channel.ChannelType() != "session" {
@@ -195,7 +195,7 @@ func (s Server) handleSession(newChannel ssh.NewChannel, name string) {
 			continue
 		}
 		_ = request.Reply(true, nil)
-		s.Log.Printf("%s runs: %.160s", name, exec.Command)
+		s.Log.Printf("%s runs %s", name, describeCommand(exec.Command))
 		status := s.runCommand(exec.Command, channel, requests)
 		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(status)}))
 		return

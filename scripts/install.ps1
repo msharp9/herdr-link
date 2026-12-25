@@ -53,7 +53,7 @@
   $download = Join-Path ([IO.Path]::GetTempPath()) ("herdr-link-" + [Guid]::NewGuid())
   New-Item -ItemType Directory -Path $download | Out-Null
   try {
-    Write-Host "Downloading $asset from $releaseUrl"
+    Write-Host "Installing herdr-link $version for Windows ($arch)"
     Save-Url "$releaseUrl/checksums.txt" (Join-Path $download 'checksums.txt')
     Save-Url "$releaseUrl/$asset" (Join-Path $download $asset)
     $expected = Get-Content (Join-Path $download 'checksums.txt') |
@@ -85,20 +85,26 @@
   } finally {
     Remove-Item -Recurse -Force $download -ErrorAction SilentlyContinue
   }
-  Write-Host "Installed $(& $link version) at $link"
+  Write-Host "  - Downloaded $asset and checked it against checksums.txt"
+  Write-Host "  - Installed at $link"
 
   $core = Get-Command herdr-core -ErrorAction SilentlyContinue
   $installedCore = Join-Path $env:LOCALAPPDATA 'Programs\herdr-core\herdr-core.exe'
-  if ($env:HERDR_LINK_SKIP_CORE -ne '1' -and -not $core -and -not (Test-Path $installedCore)) {
-    Write-Host 'Installing herdr-core from herdr.dev'
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "irm $coreInstaller | iex"
-    if ($LASTEXITCODE -ne 0) {
-      Write-Warning "herdr-core didn't install; install it from https://herdr.dev/core/ and run this again"
+  if ($core -or (Test-Path $installedCore)) {
+    Write-Host '  - herdr-core: already installed'
+  } elseif ($env:HERDR_LINK_SKIP_CORE -eq '1') {
+    Write-Host '  - herdr-core: not installed (HERDR_LINK_SKIP_CORE=1)'
+  } else {
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "irm $coreInstaller | iex" *> $null
+    if ($LASTEXITCODE -eq 0) {
+      Write-Host '  - herdr-core: installed from herdr.dev'
+    } else {
+      Write-Warning "herdr-core didn't install. Install it from https://herdr.dev/core/, then run this again"
     }
   }
 
   if ($env:HERDR_LINK_NO_SERVICE -eq '1') {
-    Write-Host "Not starting it at sign-in (HERDR_LINK_NO_SERVICE=1). Run: `"$link`" serve --port $port"
+    Write-Host "  - Not started at sign-in (HERDR_LINK_NO_SERVICE=1). To run it: `"$link`" serve --port $port"
     return
   }
 
@@ -119,7 +125,12 @@
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
     -Description 'herdr-link: your other devices reach herdr here over Tailscale' -Force | Out-Null
   Start-ScheduledTask -TaskName $taskName
-  Write-Host "Running at sign-in (scheduled task $taskName); log: $log"
-  Write-Host 'If Windows asks whether herdr-link may communicate on networks, allow it.'
-  Write-Host "Add this computer in the herdr phone app with port $port. herdr itself: https://herdr.dev/download/"
+  Write-Host "  - Runs at sign-in (scheduled task $taskName), port $port"
+  Write-Host "  - Log: $log"
+  Write-Host ''
+  Write-Host 'Next:'
+  Write-Host '  1. If Windows asks whether herdr-link may communicate on networks, allow it.'
+  Write-Host "  2. In the herdr phone app, add this computer with port $port."
+  Write-Host '  3. The herdr desktop app, if you want it here: https://herdr.dev/download/'
+  Write-Host 
 }
