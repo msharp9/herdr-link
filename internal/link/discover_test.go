@@ -55,25 +55,57 @@ func tailnetWith(peers ...Node) *fakeTailscale {
 	return &fakeTailscale{status: status}
 }
 
-func discoverer(t *testing.T, tailscale Tailscale, herdr Herdr, answering ...string) (Discoverer, *bytes.Buffer) {
+type probes struct {
+	mu        sync.Mutex
+	answering map[string]bool
+	asked     []string
+}
+
+func (p *probes) probe(_ context.Context, name string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = append(p.asked, name)
+	if p.answering[name] {
+		return nil
+	}
+	return errors.New("no link there")
+}
+
+func (p *probes) count(name string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, asked := range p.asked {
+		if asked == name {
+			n++
+		}
+	}
+	return n
+}
+
+type clock struct{ now time.Time }
+
+func (c *clock) Now() time.Time { return c.now }
+
+func discoverer(t *testing.T, tailscale Tailscale, herdr Herdr, answering ...string) (*Discoverer, *probes, *clock, *bytes.Buffer) {
 	t.Helper()
 	var logs bytes.Buffer
-	return Discoverer{
+	p := &probes{answering: map[string]bool{}}
+	for _, name := range answering {
+		p.answering[name] = true
+	}
+	c := &clock{now: time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)}
+	return &Discoverer{
 		Tailscale: tailscale,
 		Herdr:     herdr,
 		Link:      "/home/me/.local/bin/herdr-link",
+		GOOS:      "darwin",
 		Port:      DefaultPort,
 		StatePath: filepath.Join(t.TempDir(), "discovered.json"),
 		Log:       log.New(&logs, "", 0),
-		Probe: func(_ context.Context, name string) error {
-			for _, a := range answering {
-				if a == name {
-					return nil
-				}
-			}
-			return errors.New("no link there")
-		},
-	}, &logs
+		Probe:     p.probe,
+		Now:       c.Now,
+	}, p, c, &logs
 }
 
 func TestDiscoveryAddsOnlyOwnComputersThatAnswer(t *testing.T) {
@@ -89,15 +121,20 @@ func TestDiscoveryAddsOnlyOwnComputersThatAnswer(t *testing.T) {
 		peer("silent", "linux", ownUser, true),
 	)
 	herdr := &fakeHerdr{}
-	d, logs := discoverer(t, tailscale, herdr, "pc", "laptop", "old", "phone", "ipad", "friend", "server")
+	d, p, _, logs := discoverer(t, tailscale, herdr, "pc", "laptop", "old", "phone", "ipad", "friend", "server")
 	if err := d.Once(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(herdr.added) != 2 || herdr.added["pc"] == "" || herdr.added["laptop"] == "" {
 		t.Errorf("added %v, want pc and laptop", herdr.added)
 	}
-	if want := `"/home/me/.local/bin/herdr-link" dial pc`; herdr.added["pc"] != want {
+	if want := `'/home/me/.local/bin/herdr-link' dial pc`; herdr.added["pc"] != want {
 		t.Errorf("via = %q, want %q", herdr.added["pc"], want)
+	}
+	for _, skipped := range []string{"old", "phone", "ipad", "friend", "server"} {
+		if p.count(skipped) != 0 {
+			t.Errorf("%s was probed", skipped)
+		}
 	}
 	if !strings.Contains(logs.String(), "added pc to herdr") {
 		t.Errorf("logs:\n%s", logs)
@@ -106,20 +143,35 @@ func TestDiscoveryAddsOnlyOwnComputersThatAnswer(t *testing.T) {
 
 func TestDiscoveryLeavesKnownAndRemovedMachinesAlone(t *testing.T) {
 	t.Parallel()
-	tailscale := tailnetWith(peer("pc", "windows", ownUser, true), peer("mac", "macOS", ownUser, true), peer("box", "linux", ownUser, true))
+	tailscale := tailnetWith(
+		peer("pc", "windows", ownUser, true),
+		peer("mac", "macOS", ownUser, true),
+		peer("box", "linux", ownUser, true),
+		peer("full", "linux", ownUser, true),
+		peer("byhost", "linux", ownUser, true),
+	)
 	herdr := &fakeHerdr{machines: []Machine{
 		{Name: "PC", Target: "pc"},
-		{Name: "my-mac", Target: `"/x/herdr-link" dial mac`, Via: true},
+		{Name: "my-mac", Target: `"/x/herdr-link" dial MAC`, Via: true},
+		{Name: "other", Target: "'/x/herdr-link' dial full.example.ts.net", Via: true},
+		{Name: "renamed", Target: "me@10.0.0.5", Host: "byhost"},
 	}}
-	d, _ := discoverer(t, tailscale, herdr, "pc", "mac", "box")
+	d, p, _, _ := discoverer(t, tailscale, herdr, "pc", "mac", "box", "full", "byhost")
 	if err := saveNames(d.StatePath, map[string]bool{"box": true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.Once(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if len(herdr.added) != 0 || len(p.asked) != 0 {
+		t.Errorf("added %v, probed %v; a known or removed machine must be left alone", herdr.added, p.asked)
+	}
+	herdr.machines = nil
+	if err := d.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if len(herdr.added) != 0 {
-		t.Errorf("added %v; a machine already known, or removed after being added, must stay as it is", herdr.added)
+		t.Errorf("machines known before discovery came back after being removed: %v", herdr.added)
 	}
 }
 
@@ -127,12 +179,12 @@ func TestDiscoveryAddsOnceAndRemembers(t *testing.T) {
 	t.Parallel()
 	tailscale := tailnetWith(peer("pc", "windows", ownUser, true))
 	herdr := &fakeHerdr{}
-	d, _ := discoverer(t, tailscale, herdr, "pc")
+	d, _, _, _ := discoverer(t, tailscale, herdr, "pc")
 	d.Port = 2300
 	if err := d.Once(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if want := `"/home/me/.local/bin/herdr-link" dial --port 2300 pc`; herdr.added["pc"] != want {
+	if want := `'/home/me/.local/bin/herdr-link' dial --port 2300 pc`; herdr.added["pc"] != want {
 		t.Errorf("via = %q, want %q", herdr.added["pc"], want)
 	}
 	herdr.machines = nil
@@ -145,32 +197,103 @@ func TestDiscoveryAddsOnceAndRemembers(t *testing.T) {
 	}
 }
 
+func TestDiscoveryQuotesTheLinkPath(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		goos, link, want string
+	}{
+		{"darwin", "/Users/o'brien/$HOME/`x`/herdr-link", `'/Users/o'\''brien/$HOME/` + "`x`" + `/herdr-link' dial pc`},
+		{"windows", `C:\Users\Jörg Müller\herdr-link.exe`, `"C:\Users\Jörg Müller\herdr-link.exe" dial pc`},
+	}
+	for _, tt := range tests {
+		d := &Discoverer{Link: tt.link, GOOS: tt.goos, Port: DefaultPort}
+		if got := d.via("pc"); got != tt.want {
+			t.Errorf("%s: via = %q, want %q", tt.goos, got, tt.want)
+		}
+	}
+}
+
+func TestDiscoverySkipsNamesHerdrRejects(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 33)
+	tailscale := tailnetWith(peer("t7", "linux", ownUser, true), peer(long, "linux", ownUser, true), peer("ok_name-2", "linux", ownUser, true))
+	herdr := &fakeHerdr{}
+	d, p, _, logs := discoverer(t, tailscale, herdr, "t7", long, "ok_name-2")
+	if err := d.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p.count("t7") != 0 || p.count(long) != 0 || herdr.added["ok_name-2"] == "" {
+		t.Errorf("probed %v, added %v", p.asked, herdr.added)
+	}
+	if strings.Count(logs.String(), "isn't a name herdr accepts") != 2 {
+		t.Errorf("logs:\n%s", logs)
+	}
+}
+
+func TestDiscoveryBacksOff(t *testing.T) {
+	t.Parallel()
+	tailscale := tailnetWith(peer("silent", "linux", ownUser, true), peer("pc", "windows", ownUser, true))
+	herdr := &fakeHerdr{addErr: errors.New("hc_missing")}
+	d, p, c, logs := discoverer(t, tailscale, herdr, "pc")
+	ctx := context.Background()
+	for range 3 {
+		if err := d.Once(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.count("silent") != 1 || p.count("pc") != 1 {
+		t.Errorf("probed %v within the first wait", p.asked)
+	}
+	c.now = c.now.Add(firstRetry)
+	_ = d.Once(ctx)
+	c.now = c.now.Add(firstRetry)
+	_ = d.Once(ctx)
+	if p.count("silent") != 2 {
+		t.Errorf("silent probed %d times; the second wait should be twice the first", p.count("silent"))
+	}
+	if strings.Count(logs.String(), "hc_missing") != 1 {
+		t.Errorf("the same error was logged more than once:\n%s", logs)
+	}
+	c.now = c.now.Add(100 * time.Hour)
+	herdr.addErr = nil
+	_ = d.Once(ctx)
+	if herdr.added["pc"] == "" {
+		t.Error("pc wasn't added once herdr stopped refusing")
+	}
+	for range 10 {
+		d.failed("silent", nil)
+	}
+	if wait := d.retries["silent"].wait; wait != lastRetry {
+		t.Errorf("the wait grew to %v, past %v", wait, lastRetry)
+	}
+}
+
 func TestDiscoveryProblems(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	down := tailnetWith()
 	down.statusErr = errors.New("tailscale stopped")
-	if d, _ := discoverer(t, down, &fakeHerdr{}); d.Once(ctx) == nil {
+	if d, _, _, _ := discoverer(t, down, &fakeHerdr{}); d.Once(ctx) == nil {
 		t.Error("discovery ran without Tailscale")
 	}
-	if d, _ := discoverer(t, tailnetWith(), &fakeHerdr{listErr: errors.New("no core")}); d.Once(ctx) == nil {
+	if d, _, _, _ := discoverer(t, tailnetWith(), &fakeHerdr{listErr: errors.New("no core")}); d.Once(ctx) == nil {
 		t.Error("discovery ran without herdr-core")
 	}
-	d, logs := discoverer(t, tailnetWith(peer("pc", "windows", ownUser, true)), &fakeHerdr{addErr: errors.New("refused")}, "pc")
-	if err := d.Once(ctx); err != nil || !strings.Contains(logs.String(), "refused") {
-		t.Errorf("a failed add: %v; logs:\n%s", err, logs)
+	d, _, _, _ := discoverer(t, tailnetWith(peer("pc", "windows", ownUser, true)), &fakeHerdr{addErr: errors.New("refused")}, "pc")
+	if err := d.Once(ctx); err != nil {
+		t.Errorf("a failed add: %v", err)
 	}
 	if names, err := loadNames(d.StatePath); err != nil || names["pc"] {
 		t.Errorf("a failed add was remembered: %v %v", names, err)
 	}
-	corrupt, _ := discoverer(t, tailnetWith(), &fakeHerdr{})
+	corrupt, _, _, logs := discoverer(t, tailnetWith(peer("pc", "windows", ownUser, true)), &fakeHerdr{}, "pc")
 	if err := os.WriteFile(corrupt.StatePath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if corrupt.Once(ctx) == nil {
-		t.Error("a corrupt state file was ignored")
+	if err := corrupt.Once(ctx); err != nil || !strings.Contains(logs.String(), "starting over") {
+		t.Errorf("a corrupt state file: %v; logs:\n%s", err, logs)
 	}
-	unwritable, _ := discoverer(t, tailnetWith(peer("pc", "windows", ownUser, true)), &fakeHerdr{}, "pc")
+	unwritable, _, _, _ := discoverer(t, tailnetWith(peer("pc", "windows", ownUser, true)), &fakeHerdr{}, "pc")
 	blocker := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -182,6 +305,17 @@ func TestDiscoveryProblems(t *testing.T) {
 	if _, err := loadNames(t.TempDir()); err == nil {
 		t.Error("a directory was read as the state file")
 	}
+	unnamed := tailnetWith(Node{ID: "x", OS: "linux", UserID: ownUser, Online: true, TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.9")}})
+	quiet, p, _, _ := discoverer(t, unnamed, &fakeHerdr{})
+	if err := quiet.Once(ctx); err != nil || len(p.asked) != 0 {
+		t.Errorf("a peer without a DNS name: %v, probed %v", err, p.asked)
+	}
+	taggedSelf := tailnetWith(peer("pc", "windows", ownUser, true))
+	taggedSelf.status.Self = Node{ID: "self", Tags: []string{"tag:server"}}
+	tagged, p, _, _ := discoverer(t, taggedSelf, &fakeHerdr{}, "pc")
+	if err := tagged.Once(ctx); err != nil || len(p.asked) != 0 {
+		t.Errorf("a tagged computer looked for its user's devices: %v, probed %v", err, p.asked)
+	}
 }
 
 func TestDiscoveryRunsUntilStopped(t *testing.T) {
@@ -189,12 +323,12 @@ func TestDiscoveryRunsUntilStopped(t *testing.T) {
 	down := tailnetWith()
 	down.statusErr = errors.New("tailscale stopped")
 	var logs safeBuffer
-	d, _ := discoverer(t, down, &fakeHerdr{})
+	d, _, _, _ := discoverer(t, down, &fakeHerdr{})
 	d.Log = log.New(&logs, "", 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		d.Run(ctx, time.Millisecond)
+		d.Run(ctx, 0, time.Millisecond)
 		close(done)
 	}()
 	deadline := time.Now().Add(5 * time.Second)

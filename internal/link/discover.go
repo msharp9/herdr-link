@@ -9,16 +9,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
 
-const herdrTimeout = 90 * time.Second
+const (
+	herdrTimeout = 90 * time.Second
+	firstRetry   = 2 * time.Minute
+	lastRetry    = time.Hour
+)
+
+var (
+	herdrMachineName = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+	terminalAddress  = regexp.MustCompile(`^t[0-9]+[a-z]?$`)
+)
 
 // Machine is a machine herdr-core knows, as herdr-core machine ls reports it.
 type Machine struct {
 	Name   string
 	Target string
+	Host   string
 	Via    bool
 }
 
@@ -79,22 +91,39 @@ func FindHerdrCore(goos, home, localAppData string, lookPath func(string) (strin
 }
 
 // Discoverer adds the user's other computers that run the link to herdr, and never removes or
-// changes a machine. A computer it added once is not added again, so removing it in herdr sticks.
+// changes a machine. A computer herdr has known once is not added again, so removing it sticks.
+// A computer that doesn't answer, or that herdr won't add, is tried less and less often.
 type Discoverer struct {
 	Tailscale Tailscale
 	Herdr     Herdr
 	// Link is the path of this herdr-link binary, which herdr runs to reach the computer.
 	Link string
+	// GOOS decides how Link is quoted in the command herdr runs.
+	GOOS string
 	Port int
 	// Probe reports whether a computer's link answers.
 	Probe func(ctx context.Context, name string) error
-	// StatePath holds the names it has added.
+	// StatePath holds the names herdr has known.
 	StatePath string
 	Log       *log.Logger
+	// Now is the clock; nil means time.Now.
+	Now     func() time.Time
+	retries map[string]*retry
 }
 
-// Run looks for new computers now and then every interval until ctx ends.
-func (d Discoverer) Run(ctx context.Context, interval time.Duration) {
+type retry struct {
+	after   time.Time
+	wait    time.Duration
+	lastErr string
+}
+
+// Run looks for new computers after first, then every interval, until ctx ends.
+func (d *Discoverer) Run(ctx context.Context, first, interval time.Duration) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(first):
+	}
 	for {
 		if err := d.Once(ctx); err != nil && ctx.Err() == nil {
 			d.Log.Printf("discovery: %v", err)
@@ -108,7 +137,7 @@ func (d Discoverer) Run(ctx context.Context, interval time.Duration) {
 }
 
 // Once adds every new computer that answers.
-func (d Discoverer) Once(ctx context.Context) error {
+func (d *Discoverer) Once(ctx context.Context) error {
 	status, err := d.Tailscale.Status(ctx)
 	if err != nil {
 		return err
@@ -117,29 +146,73 @@ func (d Discoverer) Once(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	added, err := loadNames(d.StatePath)
+	remembered, err := loadNames(d.StatePath)
 	if err != nil {
-		return err
+		d.Log.Printf("discovery: starting over: %v", err)
+		remembered = map[string]bool{}
 	}
+	changed := false
 	for _, peer := range status.Peer {
-		name := shortName(peer.DNSName)
-		if !computerOf(status.Self, peer) || name == "" || added[name] || known(machines, name) {
+		name := strings.ToLower(shortName(peer.DNSName))
+		switch {
+		case !computerOf(status.Self, peer) || remembered[name]:
+			continue
+		case known(machines, peer, name):
+			remembered[name], changed = true, true
+			continue
+		case !herdrMachineName.MatchString(name) || terminalAddress.MatchString(name):
+			d.failed(name, fmt.Errorf("%q isn't a name herdr accepts; add it by hand under another name", name))
+			continue
+		case !d.due(name):
 			continue
 		}
 		if err := d.Probe(ctx, name); err != nil {
+			d.failed(name, nil)
 			continue
 		}
 		if err := d.Herdr.Add(ctx, name, d.via(name)); err != nil {
-			d.Log.Printf("discovery: %v", err)
+			d.failed(name, err)
 			continue
 		}
-		added[name] = true
-		if err := saveNames(d.StatePath, added); err != nil {
-			return err
-		}
-		d.Log.Printf("added %s to herdr", name)
+		delete(d.retries, name)
+		remembered[name], changed = true, true
+		d.Log.Printf("added %s to herdr, trusting the link key it presented", name)
+	}
+	if changed {
+		return saveNames(d.StatePath, remembered)
 	}
 	return nil
+}
+
+func (d *Discoverer) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+func (d *Discoverer) due(name string) bool {
+	r := d.retries[name]
+	return r == nil || !d.now().Before(r.after)
+}
+
+// failed waits longer before trying name again, and logs err only when it differs from the last.
+func (d *Discoverer) failed(name string, err error) {
+	if d.retries == nil {
+		d.retries = map[string]*retry{}
+	}
+	r := d.retries[name]
+	if r == nil {
+		r = &retry{wait: firstRetry}
+		d.retries[name] = r
+	} else {
+		r.wait = min(r.wait*2, lastRetry)
+	}
+	r.after = d.now().Add(r.wait)
+	if err != nil && err.Error() != r.lastErr {
+		d.Log.Printf("discovery: %v", err)
+		r.lastErr = err.Error()
+	}
 }
 
 func computerOf(self, peer Node) bool {
@@ -150,21 +223,30 @@ func computerOf(self, peer Node) bool {
 	return peer.Online && len(peer.Tags) == 0 && self.UserID != 0 && peer.UserID == self.UserID && len(peer.TailscaleIPs) > 0
 }
 
-func known(machines []Machine, name string) bool {
+func known(machines []Machine, peer Node, name string) bool {
+	fullName := strings.ToLower(strings.TrimSuffix(peer.DNSName, "."))
 	for _, machine := range machines {
-		if strings.EqualFold(machine.Name, name) || strings.HasSuffix(machine.Target, " dial "+name) {
+		target := strings.ToLower(machine.Target)
+		host := strings.ToLower(machine.Host)
+		switch {
+		case strings.EqualFold(machine.Name, name), host == name, strings.EqualFold(machine.Host, peer.HostName),
+			strings.HasSuffix(target, " "+name), strings.HasSuffix(target, " "+fullName), strings.HasSuffix(target, "@"+name):
 			return true
 		}
 	}
 	return false
 }
 
-func (d Discoverer) via(name string) string {
+func (d *Discoverer) via(name string) string {
 	port := ""
 	if d.Port != DefaultPort {
 		port = fmt.Sprintf(" --port %d", d.Port)
 	}
-	return fmt.Sprintf(`"%s" dial%s %s`, d.Link, port, name)
+	link := `"` + d.Link + `"`
+	if d.GOOS != "windows" {
+		link = "'" + strings.ReplaceAll(d.Link, "'", `'\''`) + "'"
+	}
+	return fmt.Sprintf("%s dial%s %s", link, port, name)
 }
 
 func loadNames(path string) (map[string]bool, error) {
@@ -191,6 +273,7 @@ func saveNames(path string, names map[string]bool) error {
 	for name := range names {
 		list = append(list, name)
 	}
+	sort.Strings(list)
 	data, _ := json.Marshal(list)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err

@@ -222,12 +222,27 @@ func TestDiscoveryProbesThroughTheLink(t *testing.T) {
 	}}
 	env := testEnvironment(t, "", up)
 	env.herdr = func() (link.Herdr, error) { return herdr, nil }
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	env.discoverIn = 300 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "serve.log")
-	_, _ = run(ctx, []string{"serve", "--port", port, "--log", path}, env)
-	if herdr.listed() == 0 {
-		t.Error("discovery never asked herdr for its machines")
+	done := make(chan struct{})
+	go func() {
+		_, _ = run(ctx, []string{"serve", "--port", port, "--log", path}, env)
+		close(done)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if logged, _ := os.ReadFile(path); strings.Contains(string(logged), "refused") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	logged, _ := os.ReadFile(path)
+	if herdr.listed() == 0 || !strings.Contains(string(logged), "the caller is this computer itself") {
+		t.Errorf("discovery didn't probe through the link; log:\n%s", logged)
 	}
 	if herdr.addedAny() {
 		t.Error("a computer whose link refuses this caller was added")

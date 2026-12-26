@@ -33,13 +33,18 @@ var errUsage = errors.New("usage: herdr-link serve [--port N] [--log FILE] [--no
 
 var version = "dev"
 
-const discoverEvery = 2 * time.Minute
+const (
+	discoverEvery = 2 * time.Minute
+	discoverAfter = 15 * time.Second
+	probeTimeout  = 30 * time.Second
+)
 
 type environment struct {
 	portSetting string
 	configDir   func() (string, error)
 	tailscale   link.Tailscale
 	herdr       func() (link.Herdr, error)
+	discoverIn  time.Duration
 	executable  func() (string, error)
 	stdin       io.Reader
 	stdout      io.Writer
@@ -62,6 +67,7 @@ func execute(args []string, stderr io.Writer) int {
 		configDir:   os.UserConfigDir,
 		tailscale:   link.CLI{},
 		herdr:       installedHerdr,
+		discoverIn:  discoverAfter,
 		executable:  os.Executable,
 		stdin:       os.Stdin,
 		stdout:      os.Stdout,
@@ -122,7 +128,7 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 		return 0, server.Run(ctx)
 	}
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: linkPort}
-	return client.Run(rest[0], rest[1], env.stdin, env.stdout, env.stderr)
+	return client.Run(ctx, rest[0], rest[1], env.stdin, env.stdout, env.stderr)
 }
 
 func startDiscovery(ctx context.Context, env environment, configDir string, port int, logger *log.Logger) {
@@ -137,22 +143,25 @@ func startDiscovery(ctx context.Context, env environment, configDir string, port
 		return
 	}
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: port}
-	discoverer := link.Discoverer{
+	discoverer := &link.Discoverer{
 		Tailscale: env.tailscale,
 		Herdr:     herdr,
 		Link:      self,
+		GOOS:      runtime.GOOS,
 		Port:      port,
 		StatePath: filepath.Join(configDir, "discovered.json"),
 		Log:       logger,
-		Probe: func(_ context.Context, name string) error {
-			status, err := client.Run(name, "exit 0", strings.NewReader(""), io.Discard, io.Discard)
+		Probe: func(ctx context.Context, name string) error {
+			ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
+			status, err := client.Run(ctx, name, "exit 0", strings.NewReader(""), io.Discard, io.Discard)
 			if err == nil && status != 0 {
 				err = fmt.Errorf("exit status %d", status)
 			}
 			return err
 		},
 	}
-	go discoverer.Run(ctx, discoverEvery)
+	go discoverer.Run(ctx, env.discoverIn, discoverEvery)
 }
 
 func installedHerdr() (link.Herdr, error) {
