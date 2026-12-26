@@ -20,6 +20,8 @@ type Node struct {
 	UserID       int64
 	TailscaleIPs []netip.Addr
 	Tags         []string
+	OS           string
+	Online       bool
 }
 
 // Tailnet is this device and the peers it can see.

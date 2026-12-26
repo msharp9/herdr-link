@@ -4,8 +4,7 @@ Link your computers' [herdr](https://herdr.dev) cores over [Tailscale](https://t
 SSH keys. Every computer you sign in to Tailscale with can open and steer the agents running on the
 others, from the herdr app or the herdr phone app.
 
-Status: early. It works between macOS and Windows; finding your other computers automatically is
-still to come.
+Status: early. It works between macOS and Windows.
 
 ## How it works
 
@@ -63,7 +62,12 @@ Linux, `%LOCALAPPDATA%\herdr-link\herdr-link.log` on Windows.
 
 ## Use
 
-Add your other computers to herdr. Use the name Tailscale shows for the computer:
+Every few minutes, each computer's link looks for your other computers on Tailscale that run the link
+too, and adds them to herdr. Phones and tagged devices are skipped. It never changes or removes a
+machine, and a computer it added that you then remove from herdr stays removed. To turn this off,
+add `--no-discover` to `serve`.
+
+To add a computer by hand instead, use the name Tailscale shows for it:
 
 ```bash
 hc machine add --name pc --via "$HOME/.local/bin/herdr-link dial pc"
