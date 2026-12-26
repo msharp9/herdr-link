@@ -198,12 +198,12 @@ func TestClientRunsThroughServer(t *testing.T) {
 	server := startServer(t, serverTailscale(), io.Discard)
 	client := Client{Tailscale: clientTailscale("pc"), ConfigDir: t.TempDir(), Port: server.port}
 	var out bytes.Buffer
-	status, err := client.Run("pc", "echo linked&& exit 3", strings.NewReader(""), &out, io.Discard)
+	status, err := client.Run(context.Background(), "pc", "echo linked&& exit 3", strings.NewReader(""), &out, io.Discard)
 	if err != nil || status != 3 || strings.TrimSpace(out.String()) != "linked" {
 		t.Errorf("Run = %d, %v, output %q", status, err, out.String())
 	}
 	out.Reset()
-	if status, err := client.Run("pc", "echo again", strings.NewReader(""), &out, io.Discard); err != nil || status != 0 {
+	if status, err := client.Run(context.Background(), "pc", "echo again", strings.NewReader(""), &out, io.Discard); err != nil || status != 0 {
 		t.Errorf("second run with the remembered key = %d, %v", status, err)
 	}
 }
@@ -234,7 +234,7 @@ func TestClientRefusals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			tt.client.ConfigDir = t.TempDir()
-			if _, err := tt.client.Run(tt.target, "echo no", strings.NewReader(""), io.Discard, io.Discard); err == nil {
+			if _, err := tt.client.Run(context.Background(), tt.target, "echo no", strings.NewReader(""), io.Discard, io.Discard); err == nil {
 				t.Error("the command ran")
 			}
 		})
@@ -246,11 +246,11 @@ func TestClientRefusesChangedKey(t *testing.T) {
 	dir := t.TempDir()
 	first := startServer(t, serverTailscale(), io.Discard)
 	client := Client{Tailscale: clientTailscale("pc"), ConfigDir: dir, Port: first.port}
-	if _, err := client.Run("pc", "echo first", strings.NewReader(""), io.Discard, io.Discard); err != nil {
+	if _, err := client.Run(context.Background(), "pc", "echo first", strings.NewReader(""), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	client.Port = startServer(t, serverTailscale(), io.Discard).port
-	if _, err := client.Run("pc", "echo impostor", strings.NewReader(""), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "different link key") {
+	if _, err := client.Run(context.Background(), "pc", "echo impostor", strings.NewReader(""), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "different link key") {
 		t.Errorf("a server with another key: %v", err)
 	}
 }
@@ -430,4 +430,32 @@ func TestOfferedCredentialsAreNotWhatAdmits(t *testing.T) {
 		t.Fatalf("a client offering a password was turned away: %v", err)
 	}
 	_ = client.Close()
+}
+
+func TestClientGivesUpWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = silent.Close() }()
+	go func() {
+		for {
+			conn, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+		}
+	}()
+	client := Client{Tailscale: clientTailscale("pc"), ConfigDir: t.TempDir(), Port: silent.Addr().(*net.TCPAddr).Port}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, err := client.Run(ctx, "pc", "true", strings.NewReader(""), io.Discard, io.Discard); err == nil {
+		t.Error("a server that never answered was reported as working")
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Errorf("Run took %v against a server that never answers", took)
+	}
 }

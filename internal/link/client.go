@@ -23,9 +23,10 @@ type Client struct {
 }
 
 // Run runs one command line on the computer Tailscale calls name, and returns its exit status.
-func (c Client) Run(name, line string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), tailscaleTimeout)
-	status, err := c.Tailscale.Status(ctx)
+// Ending ctx closes the connection, wherever the run has got to.
+func (c Client) Run(ctx context.Context, name, line string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	statusCtx, cancel := context.WithTimeout(ctx, tailscaleTimeout)
+	status, err := c.Tailscale.Status(statusCtx)
 	cancel()
 	if err != nil {
 		return 0, err
@@ -34,17 +35,26 @@ func (c Client) Run(name, line string, stdin io.Reader, stdout, stderr io.Writer
 	if err != nil {
 		return 0, err
 	}
+	address := net.JoinHostPort(peer.TailscaleIPs[0].String(), strconv.Itoa(c.Port))
+	dialer := net.Dialer{Timeout: dialTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return 0, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	knownHosts := filepath.Join(c.ConfigDir, "known_hosts")
-	client, err := ssh.Dial("tcp", net.JoinHostPort(peer.TailscaleIPs[0].String(), strconv.Itoa(c.Port)), &ssh.ClientConfig{
-		User:    "herdr",
-		Timeout: dialTimeout,
+	sshConn, channels, requests, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
+		User: "herdr",
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			return checkHostKey(knownHosts, peer, key)
 		},
 	})
 	if err != nil {
+		_ = conn.Close()
 		return 0, err
 	}
+	client := ssh.NewClient(sshConn, channels, requests)
 	defer func() { _ = client.Close() }()
 	session, err := client.NewSession()
 	if err != nil {
@@ -55,6 +65,9 @@ func (c Client) Run(name, line string, stdin io.Reader, stdout, stderr io.Writer
 	if err := session.Run(line); errors.As(err, &exit) {
 		return exit.ExitStatus(), nil
 	} else if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		return 0, err
 	}
 	return 0, nil
