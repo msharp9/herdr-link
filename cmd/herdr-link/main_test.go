@@ -45,7 +45,7 @@ func testEnvironment(t *testing.T, port string, tailscale link.Tailscale) enviro
 
 func TestUsage(t *testing.T) {
 	t.Parallel()
-	tests := [][]string{nil, {"serve", "extra"}, {"dial", "pc"}, {"other"}, {"serve", "--nope"}, {"dial", "--log", "x", "pc", "true"}, {"dial", "--no-discover", "pc", "true"}}
+	tests := [][]string{nil, {"serve", "extra"}, {"dial", "pc"}, {"other"}, {"serve", "--nope"}, {"serve", "--wsl", "Ubuntu"}, {"dial", "--log", "x", "pc", "true"}, {"dial", "--no-discover", "pc", "true"}}
 	for _, args := range tests {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
@@ -53,6 +53,29 @@ func TestUsage(t *testing.T) {
 				t.Errorf("%v: %v, want usage", args, err)
 			}
 		})
+	}
+}
+
+func TestInvalidWSLDistribution(t *testing.T) {
+	t.Parallel()
+	for _, distro := range []string{"--exec", "Ubuntu & whoami", "Ubuntu%PATH%", "Ubuntu Test"} {
+		t.Run(distro, func(t *testing.T) {
+			t.Parallel()
+			args := []string{"dial", "--wsl", distro, "pc", "pwd"}
+			_, err := run(context.Background(), args, testEnvironment(t, "", nil))
+			if err == nil || !strings.Contains(err.Error(), "invalid WSL distribution") {
+				t.Fatalf("run(%q) = %v, want invalid distribution", args, err)
+			}
+		})
+	}
+}
+
+func TestWSLCommand(t *testing.T) {
+	t.Parallel()
+	line := "printf '%s\\n' 'one & two' \"$HOME\"\n"
+	want := `wsl.exe -d Ubuntu-24.04 --cd ~ -e /bin/sh -c "line=$(echo cHJpbnRmICclc1xuJyAnb25lICYgdHdvJyAiJEhPTUUiCg== | base64 -d && echo .) || exit; exec /bin/sh -c \"${line%.}\""`
+	if got := wslCommand("Ubuntu-24.04", line); got != want {
+		t.Errorf("wslCommand = %q, want %q", got, want)
 	}
 }
 

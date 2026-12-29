@@ -77,6 +77,33 @@ On Windows the path is `%LOCALAPPDATA%\Programs\herdr-link\herdr-link.exe`.
 
 In the herdr phone app, add each computer by its Tailscale name, port 2222. Any username works.
 
+### Windows Subsystem for Linux
+
+Install Linux [herdr-core](https://herdr.dev/core/) in the distro. Keep Tailscale and
+`herdr-link serve` on Windows. On another computer, add the distro as a separate machine
+through the Windows link. This example uses the Windows Tailscale name `pc` and assumes
+`herdr-link` is on the calling computer's PATH.
+
+```bash
+hc machine add --name pc-ubuntu --via 'herdr-link dial --wsl Ubuntu pc'
+```
+
+`--wsl` runs the command in the distro's Linux home and works with a Windows link running
+v0.3.0. It needs `/bin/sh` and `base64` in the distro. Use a registered distro name beginning
+with a letter or digit and containing only letters, digits, dots, underscores or hyphens.
+Discovery adds the Windows host. Add the distro explicitly since it shares that host's
+Tailscale connection.
+
+On the Windows host itself, connect directly and specify the distro's home so WSL doesn't
+inherit the Windows working directory.
+
+```powershell
+hc machine add --name ubuntu --via 'wsl.exe -d Ubuntu --cd ~ -e sh -c'
+```
+
+Choose a Linux path such as `/home/<user>` or `/home/<user>/projects/<repo>` when creating
+a space. A space already saved with a path such as `/mnt/c/Users/<user>` continues to use it.
+
 ### Port
 
 The link uses port 2222. To use another, set `--port N` or `HERDR_LINK_PORT` on `serve`, and the same

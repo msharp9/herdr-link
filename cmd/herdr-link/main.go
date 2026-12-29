@@ -2,7 +2,8 @@
 //
 //	herdr-link serve [--port N] [--log FILE] [--no-discover]
 //	                                          accept your other devices on this computer's Tailscale address
-//	herdr-link dial [--port N] HOST CMD       run CMD on another computer (for hc machine add --via)
+//	herdr-link dial [--port N] [--wsl DISTRO] HOST CMD
+//	                                          run CMD on another computer or in its WSL distro
 //	herdr-link version                        print the version
 //
 // The port defaults to 2222, or HERDR_LINK_PORT. Port 22 is refused. serve logs to standard error,
@@ -12,6 +13,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -29,9 +32,11 @@ import (
 	"github.com/msharp9/herdr-link/internal/link"
 )
 
-var errUsage = errors.New("usage: herdr-link serve [--port N] [--log FILE] [--no-discover] | herdr-link dial [--port N] HOST COMMAND | herdr-link version")
+var errUsage = errors.New("usage: herdr-link serve [--port N] [--log FILE] [--no-discover] | herdr-link dial [--port N] [--wsl DISTRO] HOST COMMAND | herdr-link version")
 
 var version = "dev"
+
+var wslDistroName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 const (
 	discoverEvery = 2 * time.Minute
@@ -93,13 +98,17 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 	port := flags.String("port", env.portSetting, fmt.Sprintf("TCP port of the link (default %d, or $%s)", link.DefaultPort, link.PortEnv))
 	logPath := flags.String("log", "", "append serve's log to FILE")
 	noDiscover := flags.Bool("no-discover", false, "don't add your other computers to herdr")
+	wsl := flags.String("wsl", "", "run dial's command in a WSL distribution on a Windows host")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 0, errUsage
 	}
 	rest := flags.Args()
 	command := args[0]
-	if (command != "serve" || len(rest) != 0) && (command != "dial" || len(rest) != 2 || *logPath != "" || *noDiscover) {
+	if (command != "serve" || len(rest) != 0 || *wsl != "") && (command != "dial" || len(rest) != 2 || *logPath != "" || *noDiscover) {
 		return 0, errUsage
+	}
+	if *wsl != "" && !wslDistroName.MatchString(*wsl) {
+		return 0, fmt.Errorf("invalid WSL distribution %q: use letters, digits, dots, underscores or hyphens", *wsl)
 	}
 	linkPort, err := link.ParsePort(*port)
 	if err != nil {
@@ -128,7 +137,16 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 		return 0, server.Run(ctx)
 	}
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: linkPort}
-	return client.Run(ctx, rest[0], rest[1], env.stdin, env.stdout, env.stderr)
+	line := rest[1]
+	if *wsl != "" {
+		line = wslCommand(*wsl, line)
+	}
+	return client.Run(ctx, rest[0], line, env.stdin, env.stdout, env.stderr)
+}
+
+func wslCommand(distro, line string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(line))
+	return fmt.Sprintf(`wsl.exe -d %s --cd ~ -e /bin/sh -c "line=$(echo %s | base64 -d && echo .) || exit; exec /bin/sh -c \"${line%%.}\""`, distro, encoded)
 }
 
 func startDiscovery(ctx context.Context, env environment, configDir string, port int, logger *log.Logger) {
