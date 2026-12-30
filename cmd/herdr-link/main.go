@@ -13,7 +13,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,7 +22,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -35,8 +33,6 @@ import (
 var errUsage = errors.New("usage: herdr-link serve [--port N] [--log FILE] [--no-discover] | herdr-link dial [--port N] [--wsl DISTRO] HOST COMMAND | herdr-link version")
 
 var version = "dev"
-
-var wslDistroName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 const (
 	discoverEvery = 2 * time.Minute
@@ -102,7 +98,7 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 	var wsl string
 	if command == "dial" {
 		flags.Func("wsl", "run the command in a WSL distribution on a Windows host", func(distro string) error {
-			if !wslDistroName.MatchString(distro) {
+			if !link.ValidWSLDistro(distro) {
 				return fmt.Errorf("invalid WSL distribution %q: use letters, digits, dots, underscores or hyphens", distro)
 			}
 			wsl = distro
@@ -145,14 +141,9 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: linkPort}
 	line := rest[1]
 	if wsl != "" {
-		line = wslCommand(wsl, line)
+		line = link.WSLCommand(wsl, line)
 	}
 	return client.Run(ctx, rest[0], line, env.stdin, env.stdout, env.stderr)
-}
-
-func wslCommand(distro, line string) string {
-	encoded := base64.StdEncoding.EncodeToString([]byte(line))
-	return fmt.Sprintf(`wsl.exe -d %s --cd ~ -e /bin/sh -c "line=$(echo %s | base64 -d && echo .) || exit; exec /bin/sh -c \"${line%%.}\""`, distro, encoded)
 }
 
 func startDiscovery(ctx context.Context, env environment, configDir string, port int, logger *log.Logger) {
@@ -167,6 +158,7 @@ func startDiscovery(ctx context.Context, env environment, configDir string, port
 		return
 	}
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: port}
+	wsl := link.WSL{Client: client}
 	discoverer := &link.Discoverer{
 		Tailscale: env.tailscale,
 		Herdr:     herdr,
@@ -174,6 +166,8 @@ func startDiscovery(ctx context.Context, env environment, configDir string, port
 		GOOS:      runtime.GOOS,
 		Port:      port,
 		StatePath: filepath.Join(configDir, "discovered.json"),
+		ListWSL:   wsl.List,
+		ProbeWSL:  wsl.HasCore,
 		Log:       logger,
 		Probe: func(ctx context.Context, name string) error {
 			ctx, cancel := context.WithTimeout(ctx, probeTimeout)

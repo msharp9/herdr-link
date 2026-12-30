@@ -77,7 +77,7 @@ func TestWSLCommand(t *testing.T) {
 	t.Parallel()
 	line := "printf '%s\\n' 'one & two' \"$HOME\"\n"
 	want := `wsl.exe -d Ubuntu-24.04 --cd ~ -e /bin/sh -c "line=$(echo cHJpbnRmICclc1xuJyAnb25lICYgdHdvJyAiJEhPTUUiCg== | base64 -d && echo .) || exit; exec /bin/sh -c \"${line%.}\""`
-	if got := wslCommand("Ubuntu-24.04", line); got != want {
+	if got := link.WSLCommand("Ubuntu-24.04", line); got != want {
 		t.Errorf("wslCommand = %q, want %q", got, want)
 	}
 }

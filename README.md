@@ -80,9 +80,15 @@ In the herdr phone app, add each computer by its Tailscale name, port 2222. Any 
 ### Windows Subsystem for Linux
 
 Install Linux [herdr-core](https://herdr.dev/core/) in the distro. Keep Tailscale and
-`herdr-link serve` on Windows. On another computer, add the distro as a separate machine
-through the Windows link. This example uses the Windows Tailscale name `pc` and assumes
-`herdr-link` is on the calling computer's PATH.
+`herdr-link serve` on Windows. Discovery adds the Windows host and gives each running distro
+with a core its own machine, such as `pc-ubuntu` on another computer or `ubuntu` on Windows.
+It checks again every few minutes, so a distro with a core installed later appears once it is
+running during a scan. Discovery checks only distros reported as running and remembers removals
+separately for Windows and each distro. Update the discovering workstations to a release that
+includes WSL discovery.
+
+To add a distro manually, the following example uses `pc` as the Windows Tailscale name
+and assumes `herdr-link` is on the calling computer's PATH.
 
 ```bash
 hc machine add --name pc-ubuntu --via 'herdr-link dial --wsl Ubuntu pc'
@@ -91,9 +97,8 @@ hc machine add --name pc-ubuntu --via 'herdr-link dial --wsl Ubuntu pc'
 `--wsl` runs the command in the distro's Linux home and works with a Windows link running
 v0.3.0. It needs `/bin/sh` and `base64` in the distro. Use a registered distro name beginning
 with a letter or digit and containing only letters, digits, dots, underscores or hyphens.
-Discovery adds the Windows host. Add the distro explicitly since it shares that host's
-Tailscale connection. The encoded command goes through Windows' command prompt, so keep
-commands under about 6 KB. Input sent through stdin is separate from that limit.
+The encoded command goes through the Windows command prompt, so keep commands under about 6 KB.
+Input sent through stdin is separate from that limit.
 
 On the Windows host itself, connect directly and specify the distro's home so WSL doesn't
 inherit the Windows working directory.

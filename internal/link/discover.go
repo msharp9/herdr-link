@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,6 +25,9 @@ const (
 var (
 	herdrMachineName = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 	terminalAddress  = regexp.MustCompile(`^t[0-9]+[a-z]?$`)
+	directWSLTarget  = regexp.MustCompile(`(?i)\bwsl\.exe[ \t]+(?:-d|--distribution)[ \t]+([a-z0-9._-]+)(?:[ \t]|$)`)
+	linkWSLTarget    = regexp.MustCompile(`(?i)[ \t]--wsl[ \t]+([a-z0-9._-]+)[ \t]+([a-z0-9._-]+)[ \t]*$`)
+	tailscaleName    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
 
 // Machine is a machine herdr-core knows, as herdr-core machine ls reports it.
@@ -90,7 +94,7 @@ func FindHerdrCore(goos, home, localAppData string, lookPath func(string) (strin
 	return "", errors.New("herdr-core isn't installed")
 }
 
-// Discoverer adds the user's other computers that run the link to herdr, and never removes or
+// Discoverer adds the user's linked computers and their WSL cores to herdr, and never removes or
 // changes a machine. A computer herdr has known once is not added again, so removing it sticks.
 // A computer that doesn't answer, or that herdr won't add, is tried less and less often.
 type Discoverer struct {
@@ -103,12 +107,26 @@ type Discoverer struct {
 	Port int
 	// Probe reports whether a computer's link answers.
 	Probe func(ctx context.Context, name string) error
+	// ListWSL and ProbeWSL discover cores in running distros. An empty host is the local Windows computer.
+	ListWSL  func(ctx context.Context, host string) ([]string, error)
+	ProbeWSL func(ctx context.Context, host, distro string) bool
 	// StatePath holds the names herdr has known.
 	StatePath string
 	Log       *log.Logger
 	// Now is the clock; nil means time.Now.
 	Now     func() time.Time
 	retries map[string]*retry
+}
+
+type discoveryState struct {
+	machines   []Machine
+	remembered map[string]bool
+	changed    bool
+}
+
+func (s *discoveryState) remember(key string) {
+	s.remembered[key] = true
+	s.changed = true
 }
 
 type retry struct {
@@ -136,7 +154,7 @@ func (d *Discoverer) Run(ctx context.Context, first, interval time.Duration) {
 	}
 }
 
-// Once adds every new computer that answers.
+// Once adds new computers that answer and Linux cores in running WSL distributions.
 func (d *Discoverer) Once(ctx context.Context) error {
 	status, err := d.Tailscale.Status(ctx)
 	if err != nil {
@@ -151,37 +169,138 @@ func (d *Discoverer) Once(ctx context.Context) error {
 		d.Log.Printf("discovery: starting over: %v", err)
 		remembered = map[string]bool{}
 	}
-	changed := false
-	for _, peer := range status.Peer {
-		name := strings.ToLower(shortName(peer.DNSName))
-		switch {
-		case !computerOf(status.Self, peer) || remembered[name]:
-			continue
-		case known(machines, peer, name):
-			remembered[name], changed = true, true
-			continue
-		case !herdrMachineName.MatchString(name) || terminalAddress.MatchString(name):
-			d.failed(name, fmt.Errorf("%q isn't a name herdr accepts; add it by hand under another name", name))
-			continue
-		case !d.due(name):
-			continue
-		}
-		if err := d.Probe(ctx, name); err != nil {
-			d.failed(name, nil)
-			continue
-		}
-		if err := d.Herdr.Add(ctx, name, d.via(name)); err != nil {
-			d.failed(name, err)
-			continue
-		}
-		delete(d.retries, name)
-		remembered[name], changed = true, true
-		d.Log.Printf("added %s to herdr, trusting the link key it presented", name)
+	state := discoveryState{machines: machines, remembered: remembered}
+	var windowsHosts []string
+	if d.GOOS == "windows" {
+		windowsHosts = append(windowsHosts, "")
 	}
-	if changed {
-		return saveNames(d.StatePath, remembered)
+	for _, peer := range status.Peer {
+		if !computerOf(status.Self, peer) {
+			continue
+		}
+		name := strings.ToLower(shortName(peer.DNSName))
+		d.discoverComputer(ctx, &state, peer, name)
+		if peer.OS == "windows" && tailscaleName.MatchString(name) {
+			windowsHosts = append(windowsHosts, name)
+		}
+	}
+	if d.ListWSL != nil && d.ProbeWSL != nil {
+		sort.Strings(windowsHosts)
+		for _, host := range windowsHosts {
+			d.discoverWSL(ctx, &state, host)
+		}
+	}
+	if state.changed {
+		return saveNames(d.StatePath, state.remembered)
 	}
 	return nil
+}
+
+func (d *Discoverer) discoverComputer(ctx context.Context, state *discoveryState, peer Node, name string) {
+	switch {
+	case state.remembered[name]:
+		return
+	case known(state.machines, peer, name):
+		state.remember(name)
+	case !herdrMachineName.MatchString(name) || terminalAddress.MatchString(name):
+		d.failed(name, fmt.Errorf("%q isn't a name herdr accepts; add it by hand under another name", name))
+	case d.due(name):
+		if err := d.Probe(ctx, name); err != nil {
+			d.failed(name, nil)
+			return
+		}
+		d.add(ctx, state, name, name, d.via(name))
+	}
+}
+
+func (d *Discoverer) discoverWSL(ctx context.Context, state *discoveryState, host string) {
+	scanKey := "wsl-list/" + host
+	if !d.due(scanKey) {
+		return
+	}
+	distros, err := d.ListWSL(ctx, host)
+	if err != nil {
+		d.failed(scanKey, nil)
+		return
+	}
+	delete(d.retries, scanKey)
+	sort.Strings(distros)
+	for _, distro := range distros {
+		if !ValidWSLDistro(distro) {
+			continue
+		}
+		key := "wsl/" + host + "/" + strings.ToLower(distro)
+		if state.remembered[key] {
+			continue
+		}
+		if knownWSL(state.machines, host, distro) {
+			state.remember(key)
+			continue
+		}
+		if !d.due(key) || !d.ProbeWSL(ctx, host, distro) {
+			continue
+		}
+		name := state.wslName(host, distro)
+		via := fmt.Sprintf("wsl.exe -d %s --cd ~ -e sh -c", distro)
+		if host != "" {
+			via = d.via(host, "--wsl", distro)
+		}
+		d.add(ctx, state, key, name, via)
+	}
+}
+
+func (d *Discoverer) add(ctx context.Context, state *discoveryState, key, name, via string) {
+	if err := d.Herdr.Add(ctx, name, via); err != nil {
+		d.failed(key, err)
+		return
+	}
+	delete(d.retries, key)
+	state.remember(key)
+	state.machines = append(state.machines, Machine{Name: name, Target: via, Via: true})
+	d.Log.Printf("added %s to herdr", name)
+}
+
+func (s *discoveryState) wslName(host, distro string) string {
+	base := strings.ToLower(strings.ReplaceAll(distro, ".", "-"))
+	if host != "" {
+		base = host + "-" + base
+	}
+	name := base[:min(len(base), 32)]
+	for number := 2; terminalAddress.MatchString(name) || s.hasName(name); number++ {
+		suffix := "-" + strconv.Itoa(number)
+		name = base[:min(len(base), 32-len(suffix))] + suffix
+	}
+	return name
+}
+
+func (s *discoveryState) hasName(name string) bool {
+	for _, machine := range s.machines {
+		if strings.EqualFold(machine.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func knownWSL(machines []Machine, host, distro string) bool {
+	for _, machine := range machines {
+		if !machine.Via {
+			continue
+		}
+		if route := linkWSLTarget.FindStringSubmatch(machine.Target); route != nil {
+			if strings.EqualFold(route[1], distro) && strings.EqualFold(route[2], host) {
+				return true
+			}
+			continue
+		}
+		if route := directWSLTarget.FindStringSubmatch(machine.Target); route != nil && strings.EqualFold(route[1], distro) {
+			if host == "" && strings.HasPrefix(strings.ToLower(machine.Target), "wsl.exe ") ||
+				host != "" && !strings.HasPrefix(strings.ToLower(machine.Target), "wsl.exe ") && strings.EqualFold(machine.Host, host) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *Discoverer) now() time.Time {
@@ -226,10 +345,13 @@ func computerOf(self, peer Node) bool {
 func known(machines []Machine, peer Node, name string) bool {
 	fullName := strings.ToLower(strings.TrimSuffix(peer.DNSName, "."))
 	for _, machine := range machines {
+		if machine.Via && (linkWSLTarget.MatchString(machine.Target) || directWSLTarget.MatchString(machine.Target)) {
+			continue
+		}
 		target := strings.ToLower(machine.Target)
 		host := strings.ToLower(machine.Host)
 		switch {
-		case strings.EqualFold(machine.Name, name), host == name, strings.EqualFold(machine.Host, peer.HostName),
+		case strings.EqualFold(machine.Name, name), host == name, peer.HostName != "" && strings.EqualFold(machine.Host, peer.HostName),
 			strings.HasSuffix(target, " "+name), strings.HasSuffix(target, " "+fullName), strings.HasSuffix(target, "@"+name):
 			return true
 		}
@@ -237,16 +359,17 @@ func known(machines []Machine, peer Node, name string) bool {
 	return false
 }
 
-func (d *Discoverer) via(name string) string {
-	port := ""
-	if d.Port != DefaultPort {
-		port = fmt.Sprintf(" --port %d", d.Port)
-	}
+func (d *Discoverer) via(name string, options ...string) string {
 	link := `"` + d.Link + `"`
 	if d.GOOS != "windows" {
 		link = "'" + strings.ReplaceAll(d.Link, "'", `'\''`) + "'"
 	}
-	return fmt.Sprintf("%s dial%s %s", link, port, name)
+	args := []string{link, "dial"}
+	if d.Port != DefaultPort {
+		args = append(args, "--port", strconv.Itoa(d.Port))
+	}
+	args = append(args, options...)
+	return strings.Join(append(args, name), " ")
 }
 
 func loadNames(path string) (map[string]bool, error) {
