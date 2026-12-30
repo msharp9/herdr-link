@@ -243,3 +243,27 @@ func TestDiscoveryRemembersManualWSLWhileStopped(t *testing.T) {
 		t.Errorf("removed manual WSL alias returned: %v, %v", herdr.added, err)
 	}
 }
+
+func TestDiscoverySkipsKnownDefaultLocalWSLRoute(t *testing.T) {
+	t.Parallel()
+	herdr := &fakeHerdr{machines: []Machine{
+		{Name: "my-wsl", Via: true, Target: "wsl.exe --cd ~ -e sh -c"},
+	}}
+	d, _, _, _ := discoverer(t, tailnetWith(), herdr)
+	d.GOOS = "windows"
+	d.ListWSL = func(context.Context, string) ([]string, error) {
+		t.Error("Windows already has a WSL connection, but WSL was queried")
+		return nil, nil
+	}
+	d.ProbeWSL = func(context.Context, string, string) bool {
+		t.Error("Windows already has a WSL connection, but a distro was probed")
+		return false
+	}
+	if err := d.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	herdr.machines = nil
+	if err := d.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

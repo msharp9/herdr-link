@@ -27,7 +27,7 @@ var (
 	terminalAddress  = regexp.MustCompile(`^t[0-9]+[a-z]?$`)
 	wslRouteWord     = `["']?([a-z0-9._-]+)["']?`
 	directWSLTarget  = regexp.MustCompile(`(?i)\bwsl(?:\.exe)?["']?[ \t]+(?:--cd[ \t]+[^ \t]+[ \t]+)?(?:-d|--distribution)[ \t]+` + wslRouteWord + `(?:[ \t]|$)`)
-	localWSLTarget   = regexp.MustCompile(`(?i)^[ \t]*(?:"(?:[^"]*[\\/])?wsl(?:\.exe)?"|(?:[^ \t]*[\\/])?wsl(?:\.exe)?)[ \t]`)
+	localWSLTarget   = regexp.MustCompile(`(?i)^[ \t]*(?:"(?:[^"]*[\\/])?wsl(?:\.exe)?"|(?:[^ \t]*[\\/])?wsl(?:\.exe)?)(?:[ \t]|$)`)
 	linkWSLTarget    = regexp.MustCompile(`(?i)[ \t]--wsl(?:[ \t]+|=)` + wslRouteWord + `(?:[ \t]+--port(?:[ \t]+|=)[0-9]+)?[ \t]+` + wslRouteWord + `[ \t]*$`)
 	nativeLinkTarget = regexp.MustCompile(`[ \t]dial(?:[ \t]+-{1,2}port(?:[ \t]+|=)[0-9]+)?(?:[ \t]+--)?[ \t]+` + wslRouteWord + `[ \t]*$`)
 	tailscaleName    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -196,8 +196,8 @@ func (d *Discoverer) Once(ctx context.Context) error {
 	}
 	if d.ListWSL != nil && d.ProbeWSL != nil {
 		for _, machine := range state.machines {
-			host, distro := machineWSLRoute(machine)
-			if key := wslDiscoveryKey(host, distro); distro != "" && !state.remembered[key] {
+			host, distro, isWSL := machineWSLRoute(machine)
+			if key := wslDiscoveryKey(host, distro); isWSL && !state.remembered[key] {
 				state.remember(key)
 			}
 		}
@@ -312,22 +312,24 @@ func wslDiscoveryKey(host, distro string) string {
 	return "wsl/" + strings.ToLower(host) + "/" + strings.ToLower(distro)
 }
 
-func machineWSLRoute(machine Machine) (host, distro string) {
+func machineWSLRoute(machine Machine) (host, distro string, isWSL bool) {
 	if !machine.Via {
-		return "", ""
+		return "", "", false
 	}
 	if route := linkWSLTarget.FindStringSubmatch(machine.Target); route != nil {
-		return route[2], route[1]
+		return route[2], route[1], true
 	}
-	if route := directWSLTarget.FindStringSubmatch(machine.Target); route != nil {
-		if localWSLTarget.MatchString(machine.Target) {
-			return "", route[1]
+	route := directWSLTarget.FindStringSubmatch(machine.Target)
+	if localWSLTarget.MatchString(machine.Target) {
+		if route == nil {
+			return "", "", true
 		}
-		if machine.Host != "" {
-			return machine.Host, route[1]
-		}
+		return "", route[1], true
 	}
-	return "", ""
+	if route != nil && machine.Host != "" {
+		return machine.Host, route[1], true
+	}
+	return "", "", false
 }
 
 func (d *Discoverer) now() time.Time {
@@ -372,7 +374,7 @@ func computerOf(self, peer Node) bool {
 func known(machines []Machine, peer Node, name string) bool {
 	fullName := strings.ToLower(strings.TrimSuffix(peer.DNSName, "."))
 	for _, machine := range machines {
-		if _, distro := machineWSLRoute(machine); distro != "" {
+		if _, _, isWSL := machineWSLRoute(machine); isWSL {
 			continue
 		}
 		target := strings.ToLower(machine.Target)
