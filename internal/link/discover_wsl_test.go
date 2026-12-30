@@ -174,7 +174,7 @@ func TestDiscoveryKeepsNativeNamesAvailableAlongsideWSL(t *testing.T) {
 	other := peer("pc-ubuntu", "linux", ownUser, false)
 	tailscale := tailnetWith(pc, other)
 	herdr := &fakeHerdr{}
-	d, _, _, _ := discoverer(t, tailscale, herdr, "pc", "pc-ubuntu", "pc-debian")
+	d, _, _, _ := discoverer(t, tailscale, herdr, "pc", "pc-ubuntu", "pc-debian", "pc-debian-2")
 	d.ListWSL = func(context.Context, string) ([]string, error) { return []string{"Ubuntu", "Debian"}, nil }
 	d.ProbeWSL = func(context.Context, string, string) bool { return true }
 	if err := d.Once(ctx); err != nil {
@@ -192,7 +192,15 @@ func TestDiscoveryKeepsNativeNamesAvailableAlongsideWSL(t *testing.T) {
 	}
 	if herdr.added["pc-ubuntu"] != d.via("pc-ubuntu") || herdr.added["pc-debian-2"] != d.via("pc-debian") ||
 		!strings.Contains(herdr.added["pc-debian"], "--wsl Debian") {
-		t.Errorf("second scan: added %v, want both native computers with existing WSL aliases preserved", herdr.added)
+		t.Fatalf("second scan: added %v, want both native computers with existing WSL aliases preserved", herdr.added)
+	}
+	namesake := peer("pc-debian-2", "linux", ownUser, true)
+	tailscale.status.Peer[namesake.ID] = namesake
+	if err := d.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if herdr.added["pc-debian-2"] != d.via("pc-debian") || herdr.added["pc-debian-2-2"] != d.via("pc-debian-2") {
+		t.Errorf("third scan: added %v, want the existing fallback alias and the newly arrived namesake", herdr.added)
 	}
 }
 

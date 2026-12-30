@@ -29,6 +29,7 @@ var (
 	directWSLTarget  = regexp.MustCompile(`(?i)\bwsl(?:\.exe)?["']?[ \t]+(?:--cd[ \t]+[^ \t]+[ \t]+)?(?:-d|--distribution)[ \t]+` + wslRouteWord + `(?:[ \t]|$)`)
 	localWSLTarget   = regexp.MustCompile(`(?i)^[ \t]*(?:"(?:[^"]*[\\/])?wsl(?:\.exe)?"|(?:[^ \t]*[\\/])?wsl(?:\.exe)?)[ \t]`)
 	linkWSLTarget    = regexp.MustCompile(`(?i)[ \t]--wsl(?:[ \t]+|=)` + wslRouteWord + `(?:[ \t]+--port(?:[ \t]+|=)[0-9]+)?[ \t]+` + wslRouteWord + `[ \t]*$`)
+	nativeLinkTarget = regexp.MustCompile(`[ \t]dial(?:[ \t]+-{1,2}port(?:[ \t]+|=)[0-9]+)?(?:[ \t]+--)?[ \t]+` + wslRouteWord + `[ \t]*$`)
 	tailscaleName    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
 
@@ -369,6 +370,15 @@ func known(machines []Machine, peer Node, name string) bool {
 			continue
 		}
 		target := strings.ToLower(machine.Target)
+		if machine.Via {
+			if route := nativeLinkTarget.FindStringSubmatch(target); route != nil {
+				destination := strings.TrimSuffix(route[1], ".")
+				if destination == name || destination == fullName {
+					return true
+				}
+				continue
+			}
+		}
 		host := strings.ToLower(machine.Host)
 		switch {
 		case strings.EqualFold(machine.Name, name), host == name, peer.HostName != "" && strings.EqualFold(machine.Host, peer.HostName),
