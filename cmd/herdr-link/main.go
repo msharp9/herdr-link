@@ -2,7 +2,8 @@
 //
 //	herdr-link serve [--port N] [--log FILE] [--no-discover]
 //	                                          accept your other devices on this computer's Tailscale address
-//	herdr-link dial [--port N] HOST CMD       run CMD on another computer (for hc machine add --via)
+//	herdr-link dial [--port N] [--wsl DISTRO] HOST CMD
+//	                                          run CMD on another computer or in its WSL distro
 //	herdr-link version                        print the version
 //
 // The port defaults to 2222, or HERDR_LINK_PORT. Port 22 is refused. serve logs to standard error,
@@ -29,7 +30,7 @@ import (
 	"github.com/msharp9/herdr-link/internal/link"
 )
 
-var errUsage = errors.New("usage: herdr-link serve [--port N] [--log FILE] [--no-discover] | herdr-link dial [--port N] HOST COMMAND | herdr-link version")
+var errUsage = errors.New("usage: herdr-link serve [--port N] [--log FILE] [--no-discover] | herdr-link dial [--port N] [--wsl DISTRO] HOST COMMAND | herdr-link version")
 
 var version = "dev"
 
@@ -88,16 +89,26 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 		_, err := fmt.Fprintln(env.stdout, version)
 		return 0, err
 	}
-	flags := flag.NewFlagSet("herdr-link "+args[0], flag.ContinueOnError)
+	command := args[0]
+	flags := flag.NewFlagSet("herdr-link "+command, flag.ContinueOnError)
 	flags.SetOutput(env.stderr)
 	port := flags.String("port", env.portSetting, fmt.Sprintf("TCP port of the link (default %d, or $%s)", link.DefaultPort, link.PortEnv))
 	logPath := flags.String("log", "", "append serve's log to FILE")
 	noDiscover := flags.Bool("no-discover", false, "don't add your other computers to herdr")
+	var wsl string
+	if command == "dial" {
+		flags.Func("wsl", "run the command in a WSL distribution on a Windows host", func(distro string) error {
+			if !link.ValidWSLDistro(distro) {
+				return fmt.Errorf("invalid WSL distribution %q: use letters, digits, dots, underscores or hyphens", distro)
+			}
+			wsl = distro
+			return nil
+		})
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return 0, errUsage
 	}
 	rest := flags.Args()
-	command := args[0]
 	if (command != "serve" || len(rest) != 0) && (command != "dial" || len(rest) != 2 || *logPath != "" || *noDiscover) {
 		return 0, errUsage
 	}
@@ -128,7 +139,11 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 		return 0, server.Run(ctx)
 	}
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: linkPort}
-	return client.Run(ctx, rest[0], rest[1], env.stdin, env.stdout, env.stderr)
+	line := rest[1]
+	if wsl != "" {
+		line = link.WSLCommand(wsl, line)
+	}
+	return client.Run(ctx, rest[0], line, env.stdin, env.stdout, env.stderr)
 }
 
 func startDiscovery(ctx context.Context, env environment, configDir string, port int, logger *log.Logger) {
@@ -143,6 +158,7 @@ func startDiscovery(ctx context.Context, env environment, configDir string, port
 		return
 	}
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: port}
+	wsl := link.WSL{Client: client}
 	discoverer := &link.Discoverer{
 		Tailscale: env.tailscale,
 		Herdr:     herdr,
@@ -150,6 +166,8 @@ func startDiscovery(ctx context.Context, env environment, configDir string, port
 		GOOS:      runtime.GOOS,
 		Port:      port,
 		StatePath: filepath.Join(configDir, "discovered.json"),
+		ListWSL:   wsl.List,
+		ProbeWSL:  wsl.HasCore,
 		Log:       logger,
 		Probe: func(ctx context.Context, name string) error {
 			ctx, cancel := context.WithTimeout(ctx, probeTimeout)

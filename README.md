@@ -77,6 +77,39 @@ On Windows the path is `%LOCALAPPDATA%\Programs\herdr-link\herdr-link.exe`.
 
 In the herdr phone app, add each computer by its Tailscale name, port 2222. Any username works.
 
+### Windows Subsystem for Linux
+
+Install Linux [herdr-core](https://herdr.dev/core/) in the distro. Keep Tailscale and
+`herdr-link serve` on Windows. Discovery adds the Windows host and finds one running distro
+with a core, such as `pc-ubuntu` on another computer or `ubuntu` on Windows. It keeps checking
+for WSL every few minutes until it finds a distro or recognizes an existing WSL connection.
+A distro installed later appears once it is running during a scan. After a WSL connection is
+known, discovery stops checking that host for distros, including after a removal. Update the
+discovering workstations to a release that includes WSL discovery.
+
+To add a distro manually, the following example uses `pc` as the Windows Tailscale name
+and assumes `herdr-link` is on the calling computer's PATH.
+
+```bash
+hc machine add --name pc-ubuntu --via 'herdr-link dial --wsl Ubuntu pc'
+```
+
+`--wsl` runs the command in the distro's Linux home and works with a Windows link running
+v0.3.0. It needs `/bin/sh` and `base64` in the distro. Use a registered distro name beginning
+with a letter or digit and containing only letters, digits, dots, underscores or hyphens.
+The encoded command goes through the Windows command prompt, so keep commands under about 6 KB.
+Input sent through stdin is separate from that limit.
+
+On the Windows host itself, connect directly and specify the distro's home so WSL doesn't
+inherit the Windows working directory.
+
+```powershell
+hc machine add --name ubuntu --via 'wsl.exe -d Ubuntu --cd ~ -e sh -c'
+```
+
+Choose a Linux path such as `/home/<user>` or `/home/<user>/projects/<repo>` when creating
+a space. A space already saved with a path such as `/mnt/c/Users/<user>` continues to use it.
+
 ### Port
 
 The link uses port 2222. To use another, set `--port N` or `HERDR_LINK_PORT` on `serve`, and the same
