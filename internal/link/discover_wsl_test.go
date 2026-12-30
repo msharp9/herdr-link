@@ -61,35 +61,38 @@ func TestDiscoveryFindsWSLInstalledAfterWindows(t *testing.T) {
 
 	herdr.machines = nil
 	herdr.added = nil
-	if err := d.Once(ctx); err != nil || len(herdr.added) != 0 {
-		t.Errorf("removed machines came back: added %v, error %v", herdr.added, err)
+	if err := d.Once(ctx); err != nil || len(herdr.added) != 0 || len(hosts) != 3 {
+		t.Errorf("after removal: added %v, scanned hosts %v, error %v", herdr.added, hosts, err)
 	}
 }
 
-func TestDiscoveryAddsLocalWSLAndKeepsManualAlias(t *testing.T) {
+func TestDiscoveryAddsAtMostOneLocalWSLCore(t *testing.T) {
 	t.Parallel()
-	herdr := &fakeHerdr{machines: []Machine{
-		{Name: "my-linux", Via: true, Target: `"C:\Windows\System32\wsl.exe" -d "Ubuntu" -e sh -c`},
-	}}
+	herdr := &fakeHerdr{}
 	d, _, _, _ := discoverer(t, tailnetWith(), herdr)
 	d.GOOS = "windows"
+	lists, probes := 0, 0
 	d.ListWSL = func(_ context.Context, host string) ([]string, error) {
+		lists++
 		if host != "" {
 			t.Errorf("local WSL scan used host %q", host)
 		}
 		return []string{"Ubuntu", "Debian"}, nil
 	}
 	d.ProbeWSL = func(_ context.Context, host, distro string) bool {
+		probes++
 		if host != "" || distro != "Debian" {
 			t.Errorf("probed %q/%q, want only local Debian", host, distro)
 		}
 		return true
 	}
-	if err := d.Once(context.Background()); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := d.Once(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(herdr.added) != 1 || herdr.added["debian"] != "wsl.exe -d Debian --cd ~ -e sh -c" {
-		t.Errorf("local WSL machines added = %v", herdr.added)
+	if lists != 1 || probes != 1 || len(herdr.added) != 1 || herdr.added["debian"] != "wsl.exe -d Debian --cd ~ -e sh -c" {
+		t.Errorf("lists %d, probes %d, local WSL machines added = %v", lists, probes, herdr.added)
 	}
 }
 
@@ -102,7 +105,10 @@ func TestDiscoveryDoesNotConfuseWindowsAndItsWSLCore(t *testing.T) {
 		{Name: "legacy", Host: "pc", Via: true, Target: "'/x/local-relay' 'wsl.exe -d Debian -e sh -c'"},
 	}}
 	d, _, _, _ := discoverer(t, tailnetWith(pc), herdr, "pc")
-	d.ListWSL = func(context.Context, string) ([]string, error) { return []string{"Ubuntu", "Debian"}, nil }
+	d.ListWSL = func(context.Context, string) ([]string, error) {
+		t.Error("a host with a manually registered WSL route was listed")
+		return nil, nil
+	}
 	d.ProbeWSL = func(context.Context, string, string) bool {
 		t.Error("a manually registered WSL route was probed")
 		return true
@@ -172,34 +178,40 @@ func TestDiscoveryKeepsNativeNamesAvailableAlongsideWSL(t *testing.T) {
 	ctx := context.Background()
 	pc := peer("pc", "windows", ownUser, true)
 	other := peer("pc-ubuntu", "linux", ownUser, false)
-	tailscale := tailnetWith(pc, other)
+	win := peer("win", "windows", ownUser, true)
+	tailscale := tailnetWith(pc, other, win)
 	herdr := &fakeHerdr{}
-	d, _, _, _ := discoverer(t, tailscale, herdr, "pc", "pc-ubuntu", "pc-debian", "pc-debian-2")
-	d.ListWSL = func(context.Context, string) ([]string, error) { return []string{"Ubuntu", "Debian"}, nil }
+	d, _, _, _ := discoverer(t, tailscale, herdr, "pc", "win", "pc-ubuntu", "win-debian", "win-debian-2")
+	d.ListWSL = func(_ context.Context, host string) ([]string, error) {
+		if host == "pc" {
+			return []string{"Ubuntu"}, nil
+		}
+		return []string{"Debian"}, nil
+	}
 	d.ProbeWSL = func(context.Context, string, string) bool { return true }
 	if err := d.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(herdr.added["pc-ubuntu-2"], "--wsl Ubuntu") || !strings.Contains(herdr.added["pc-debian"], "--wsl Debian") {
+	if !strings.Contains(herdr.added["pc-ubuntu-2"], "--wsl Ubuntu") || !strings.Contains(herdr.added["win-debian"], "--wsl Debian") {
 		t.Fatalf("first scan: added %v, want reserved native name pc-ubuntu and WSL aliases", herdr.added)
 	}
 	other.Online = true
 	tailscale.status.Peer[other.ID] = other
-	later := peer("pc-debian", "linux", ownUser, true)
+	later := peer("win-debian", "linux", ownUser, true)
 	tailscale.status.Peer[later.ID] = later
 	if err := d.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if herdr.added["pc-ubuntu"] != d.via("pc-ubuntu") || herdr.added["pc-debian-2"] != d.via("pc-debian") ||
-		!strings.Contains(herdr.added["pc-debian"], "--wsl Debian") {
+	if herdr.added["pc-ubuntu"] != d.via("pc-ubuntu") || herdr.added["win-debian-2"] != d.via("win-debian") ||
+		!strings.Contains(herdr.added["win-debian"], "--wsl Debian") {
 		t.Fatalf("second scan: added %v, want both native computers with existing WSL aliases preserved", herdr.added)
 	}
-	namesake := peer("pc-debian-2", "linux", ownUser, true)
+	namesake := peer("win-debian-2", "linux", ownUser, true)
 	tailscale.status.Peer[namesake.ID] = namesake
 	if err := d.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if herdr.added["pc-debian-2"] != d.via("pc-debian") || herdr.added["pc-debian-2-2"] != d.via("pc-debian-2") {
+	if herdr.added["win-debian-2"] != d.via("win-debian") || herdr.added["win-debian-2-2"] != d.via("win-debian-2") {
 		t.Errorf("third scan: added %v, want the existing fallback alias and the newly arrived namesake", herdr.added)
 	}
 }
@@ -214,9 +226,7 @@ func TestDiscoveryRemembersManualWSLWhileStopped(t *testing.T) {
 	d, _, _, _ := discoverer(t, tailnetWith(pc), herdr, "pc")
 	running := false
 	d.ListWSL = func(context.Context, string) ([]string, error) {
-		if running {
-			return []string{"Ubuntu"}, nil
-		}
+		t.Errorf("already known WSL was listed, running = %v", running)
 		return nil, nil
 	}
 	d.ProbeWSL = func(context.Context, string, string) bool {

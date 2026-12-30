@@ -80,12 +80,12 @@ In the herdr phone app, add each computer by its Tailscale name, port 2222. Any 
 ### Windows Subsystem for Linux
 
 Install Linux [herdr-core](https://herdr.dev/core/) in the distro. Keep Tailscale and
-`herdr-link serve` on Windows. Discovery adds the Windows host and gives each running distro
-with a core its own machine, such as `pc-ubuntu` on another computer or `ubuntu` on Windows.
-It checks again every few minutes, so a distro with a core installed later appears once it is
-running during a scan. Discovery checks only distros reported as running and remembers removals
-separately for Windows and each distro. Update the discovering workstations to a release that
-includes WSL discovery.
+`herdr-link serve` on Windows. Discovery adds the Windows host and finds one running distro
+with a core, such as `pc-ubuntu` on another computer or `ubuntu` on Windows. It keeps checking
+for WSL every few minutes until it finds a distro or recognizes an existing WSL connection.
+A distro installed later appears once it is running during a scan. After a WSL connection is
+known, discovery stops checking that host for distros, including after a removal. Update the
+discovering workstations to a release that includes WSL discovery.
 
 To add a distro manually, the following example uses `pc` as the Windows Tailscale name
 and assumes `herdr-link` is on the calling computer's PATH.

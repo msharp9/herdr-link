@@ -235,6 +235,12 @@ func (d *Discoverer) discoverComputer(ctx context.Context, state *discoveryState
 
 func (d *Discoverer) discoverWSL(ctx context.Context, state *discoveryState, host string) {
 	scanKey := "wsl-list/" + host
+	prefix := wslDiscoveryKey(host, "")
+	for key := range state.remembered {
+		if strings.HasPrefix(key, prefix) {
+			return
+		}
+	}
 	if !d.due(scanKey) {
 		return
 	}
@@ -250,9 +256,6 @@ func (d *Discoverer) discoverWSL(ctx context.Context, state *discoveryState, hos
 			continue
 		}
 		key := wslDiscoveryKey(host, distro)
-		if state.remembered[key] {
-			continue
-		}
 		if !d.due(key) || !d.ProbeWSL(ctx, host, distro) {
 			continue
 		}
@@ -262,6 +265,9 @@ func (d *Discoverer) discoverWSL(ctx context.Context, state *discoveryState, hos
 			via = d.via(host, "--wsl", distro)
 		}
 		d.add(ctx, state, key, name, via)
+		if state.remembered[key] {
+			return
+		}
 	}
 }
 
