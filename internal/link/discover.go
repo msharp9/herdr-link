@@ -25,8 +25,10 @@ const (
 var (
 	herdrMachineName = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 	terminalAddress  = regexp.MustCompile(`^t[0-9]+[a-z]?$`)
-	directWSLTarget  = regexp.MustCompile(`(?i)\bwsl\.exe[ \t]+(?:-d|--distribution)[ \t]+([a-z0-9._-]+)(?:[ \t]|$)`)
-	linkWSLTarget    = regexp.MustCompile(`(?i)[ \t]--wsl[ \t]+([a-z0-9._-]+)[ \t]+([a-z0-9._-]+)[ \t]*$`)
+	wslRouteWord     = `["']?([a-z0-9._-]+)["']?`
+	directWSLTarget  = regexp.MustCompile(`(?i)\bwsl(?:\.exe)?["']?[ \t]+(?:--cd[ \t]+[^ \t]+[ \t]+)?(?:-d|--distribution)[ \t]+` + wslRouteWord + `(?:[ \t]|$)`)
+	localWSLTarget   = regexp.MustCompile(`(?i)^[ \t]*(?:"(?:[^"]*[\\/])?wsl(?:\.exe)?"|(?:[^ \t]*[\\/])?wsl(?:\.exe)?)[ \t]`)
+	linkWSLTarget    = regexp.MustCompile(`(?i)[ \t]--wsl(?:[ \t]+|=)` + wslRouteWord + `(?:[ \t]+--port(?:[ \t]+|=)[0-9]+)?[ \t]+` + wslRouteWord + `[ \t]*$`)
 	tailscaleName    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
 
@@ -119,9 +121,10 @@ type Discoverer struct {
 }
 
 type discoveryState struct {
-	machines   []Machine
-	remembered map[string]bool
-	changed    bool
+	machines    []Machine
+	nativeNames map[string]bool
+	remembered  map[string]bool
+	changed     bool
 }
 
 func (s *discoveryState) remember(key string) {
@@ -169,7 +172,9 @@ func (d *Discoverer) Once(ctx context.Context) error {
 		d.Log.Printf("discovery: starting over: %v", err)
 		remembered = map[string]bool{}
 	}
-	state := discoveryState{machines: machines, remembered: remembered}
+	state := discoveryState{
+		machines: machines, remembered: remembered, nativeNames: make(map[string]bool, len(status.Peer)),
+	}
 	var windowsHosts []string
 	if d.GOOS == "windows" {
 		windowsHosts = append(windowsHosts, "")
@@ -179,12 +184,22 @@ func (d *Discoverer) Once(ctx context.Context) error {
 			continue
 		}
 		name := strings.ToLower(shortName(peer.DNSName))
+		state.nativeNames[name] = true
+		if !peer.Online {
+			continue
+		}
 		d.discoverComputer(ctx, &state, peer, name)
 		if peer.OS == "windows" && tailscaleName.MatchString(name) {
 			windowsHosts = append(windowsHosts, name)
 		}
 	}
 	if d.ListWSL != nil && d.ProbeWSL != nil {
+		for _, machine := range state.machines {
+			host, distro := machineWSLRoute(machine)
+			if key := wslDiscoveryKey(host, distro); distro != "" && !state.remembered[key] {
+				state.remember(key)
+			}
+		}
 		sort.Strings(windowsHosts)
 		for _, host := range windowsHosts {
 			d.discoverWSL(ctx, &state, host)
@@ -209,7 +224,11 @@ func (d *Discoverer) discoverComputer(ctx context.Context, state *discoveryState
 			d.failed(name, nil)
 			return
 		}
-		d.add(ctx, state, name, name, d.via(name))
+		alias := name
+		if state.hasName(alias) {
+			alias = state.availableName(name)
+		}
+		d.add(ctx, state, name, alias, d.via(name))
 	}
 }
 
@@ -229,12 +248,8 @@ func (d *Discoverer) discoverWSL(ctx context.Context, state *discoveryState, hos
 		if !ValidWSLDistro(distro) {
 			continue
 		}
-		key := "wsl/" + host + "/" + strings.ToLower(distro)
+		key := wslDiscoveryKey(host, distro)
 		if state.remembered[key] {
-			continue
-		}
-		if knownWSL(state.machines, host, distro) {
-			state.remember(key)
 			continue
 		}
 		if !d.due(key) || !d.ProbeWSL(ctx, host, distro) {
@@ -265,8 +280,12 @@ func (s *discoveryState) wslName(host, distro string) string {
 	if host != "" {
 		base = host + "-" + base
 	}
+	return s.availableName(base)
+}
+
+func (s *discoveryState) availableName(base string) string {
 	name := base[:min(len(base), 32)]
-	for number := 2; terminalAddress.MatchString(name) || s.hasName(name); number++ {
+	for number := 2; terminalAddress.MatchString(name) || s.hasName(name) || s.nativeNames[name]; number++ {
 		suffix := "-" + strconv.Itoa(number)
 		name = base[:min(len(base), 32-len(suffix))] + suffix
 	}
@@ -282,25 +301,26 @@ func (s *discoveryState) hasName(name string) bool {
 	return false
 }
 
-func knownWSL(machines []Machine, host, distro string) bool {
-	for _, machine := range machines {
-		if !machine.Via {
-			continue
+func wslDiscoveryKey(host, distro string) string {
+	return "wsl/" + strings.ToLower(host) + "/" + strings.ToLower(distro)
+}
+
+func machineWSLRoute(machine Machine) (host, distro string) {
+	if !machine.Via {
+		return "", ""
+	}
+	if route := linkWSLTarget.FindStringSubmatch(machine.Target); route != nil {
+		return route[2], route[1]
+	}
+	if route := directWSLTarget.FindStringSubmatch(machine.Target); route != nil {
+		if localWSLTarget.MatchString(machine.Target) {
+			return "", route[1]
 		}
-		if route := linkWSLTarget.FindStringSubmatch(machine.Target); route != nil {
-			if strings.EqualFold(route[1], distro) && strings.EqualFold(route[2], host) {
-				return true
-			}
-			continue
-		}
-		if route := directWSLTarget.FindStringSubmatch(machine.Target); route != nil && strings.EqualFold(route[1], distro) {
-			if host == "" && strings.HasPrefix(strings.ToLower(machine.Target), "wsl.exe ") ||
-				host != "" && !strings.HasPrefix(strings.ToLower(machine.Target), "wsl.exe ") && strings.EqualFold(machine.Host, host) {
-				return true
-			}
+		if machine.Host != "" {
+			return machine.Host, route[1]
 		}
 	}
-	return false
+	return "", ""
 }
 
 func (d *Discoverer) now() time.Time {
@@ -339,13 +359,13 @@ func computerOf(self, peer Node) bool {
 	case "iOS", "android":
 		return false
 	}
-	return peer.Online && len(peer.Tags) == 0 && self.UserID != 0 && peer.UserID == self.UserID && len(peer.TailscaleIPs) > 0
+	return len(peer.Tags) == 0 && self.UserID != 0 && peer.UserID == self.UserID && len(peer.TailscaleIPs) > 0
 }
 
 func known(machines []Machine, peer Node, name string) bool {
 	fullName := strings.ToLower(strings.TrimSuffix(peer.DNSName, "."))
 	for _, machine := range machines {
-		if machine.Via && (linkWSLTarget.MatchString(machine.Target) || directWSLTarget.MatchString(machine.Target)) {
+		if _, distro := machineWSLRoute(machine); distro != "" {
 			continue
 		}
 		target := strings.ToLower(machine.Target)

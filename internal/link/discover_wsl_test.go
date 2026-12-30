@@ -69,7 +69,7 @@ func TestDiscoveryFindsWSLInstalledAfterWindows(t *testing.T) {
 func TestDiscoveryAddsLocalWSLAndKeepsManualAlias(t *testing.T) {
 	t.Parallel()
 	herdr := &fakeHerdr{machines: []Machine{
-		{Name: "my-linux", Via: true, Target: "wsl.exe -d Ubuntu -e sh -c"},
+		{Name: "my-linux", Via: true, Target: `"C:\Windows\System32\wsl.exe" -d "Ubuntu" -e sh -c`},
 	}}
 	d, _, _, _ := discoverer(t, tailnetWith(), herdr)
 	d.GOOS = "windows"
@@ -98,7 +98,7 @@ func TestDiscoveryDoesNotConfuseWindowsAndItsWSLCore(t *testing.T) {
 	pc := peer("pc", "windows", ownUser, true)
 	pc.HostName = "pc"
 	herdr := &fakeHerdr{machines: []Machine{
-		{Name: "linux-alias", Host: "pc", Via: true, Target: "'/x/herdr-link' dial --wsl Ubuntu pc"},
+		{Name: "linux-alias", Host: "pc", Via: true, Target: "'/x/herdr-link' dial --wsl=Ubuntu pc"},
 		{Name: "legacy", Host: "pc", Via: true, Target: "'/x/local-relay' 'wsl.exe -d Debian -e sh -c'"},
 	}}
 	d, _, _, _ := discoverer(t, tailnetWith(pc), herdr, "pc")
@@ -164,5 +164,64 @@ func TestWSLMachineNamesFitAndAvoidCollisions(t *testing.T) {
 	}
 	if name := state.wslName(strings.Repeat("p", 31), "Ubuntu"); len(name) > 32 || !herdrMachineName.MatchString(name) {
 		t.Errorf("invalid long name %q", name)
+	}
+}
+
+func TestDiscoveryKeepsNativeNamesAvailableAlongsideWSL(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pc := peer("pc", "windows", ownUser, true)
+	other := peer("pc-ubuntu", "linux", ownUser, false)
+	tailscale := tailnetWith(pc, other)
+	herdr := &fakeHerdr{}
+	d, _, _, _ := discoverer(t, tailscale, herdr, "pc", "pc-ubuntu", "pc-debian")
+	d.ListWSL = func(context.Context, string) ([]string, error) { return []string{"Ubuntu", "Debian"}, nil }
+	d.ProbeWSL = func(context.Context, string, string) bool { return true }
+	if err := d.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(herdr.added["pc-ubuntu-2"], "--wsl Ubuntu") || !strings.Contains(herdr.added["pc-debian"], "--wsl Debian") {
+		t.Fatalf("first scan: added %v, want reserved native name pc-ubuntu and WSL aliases", herdr.added)
+	}
+	other.Online = true
+	tailscale.status.Peer[other.ID] = other
+	later := peer("pc-debian", "linux", ownUser, true)
+	tailscale.status.Peer[later.ID] = later
+	if err := d.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if herdr.added["pc-ubuntu"] != d.via("pc-ubuntu") || herdr.added["pc-debian-2"] != d.via("pc-debian") ||
+		!strings.Contains(herdr.added["pc-debian"], "--wsl Debian") {
+		t.Errorf("second scan: added %v, want both native computers with existing WSL aliases preserved", herdr.added)
+	}
+}
+
+func TestDiscoveryRemembersManualWSLWhileStopped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pc := peer("pc", "windows", ownUser, true)
+	herdr := &fakeHerdr{machines: []Machine{
+		{Name: "linux-alias", Host: "pc", Via: true, Target: "'/x/herdr-link' dial --wsl=\"Ubuntu\" --port=2300 pc"},
+	}}
+	d, _, _, _ := discoverer(t, tailnetWith(pc), herdr, "pc")
+	running := false
+	d.ListWSL = func(context.Context, string) ([]string, error) {
+		if running {
+			return []string{"Ubuntu"}, nil
+		}
+		return nil, nil
+	}
+	d.ProbeWSL = func(context.Context, string, string) bool {
+		t.Error("removed manual alias was probed")
+		return true
+	}
+	if err := d.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	herdr.machines = nil
+	herdr.added = nil
+	running = true
+	if err := d.Once(ctx); err != nil || len(herdr.added) != 0 {
+		t.Errorf("removed manual WSL alias returned: %v, %v", herdr.added, err)
 	}
 }
