@@ -1,9 +1,10 @@
 # Changes here will be overwritten by Copier
-_commit: v0.6.1
+_commit: v0.7.1
 _src_path: https://github.com/msharp9/copy-pasta.git
 auto_update: true
 description: Link your computers' herdr-cores over Tailscale, without SSH keys
 go_module: github.com/msharp9/herdr-link
 name: herdr-link
 project_type: go
+self_hosted: false
 use_beads: true
