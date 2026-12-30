@@ -58,13 +58,16 @@ func TestUsage(t *testing.T) {
 
 func TestInvalidWSLDistribution(t *testing.T) {
 	t.Parallel()
-	for _, distro := range []string{"--exec", "Ubuntu & whoami", "Ubuntu%PATH%", "Ubuntu Test"} {
+	for _, distro := range []string{"", "--exec", "Ubuntu & whoami", "Ubuntu%PATH%", "Ubuntu Test"} {
 		t.Run(distro, func(t *testing.T) {
 			t.Parallel()
-			args := []string{"dial", "--wsl", distro, "pc", "pwd"}
-			_, err := run(context.Background(), args, testEnvironment(t, "", nil))
-			if err == nil || !strings.Contains(err.Error(), "invalid WSL distribution") {
-				t.Fatalf("run(%q) = %v, want invalid distribution", args, err)
+			args := []string{"dial", "--wsl=" + distro, "pc", "pwd"}
+			env := testEnvironment(t, "", nil)
+			var stderr strings.Builder
+			env.stderr = &stderr
+			_, err := run(context.Background(), args, env)
+			if !errors.Is(err, errUsage) || !strings.Contains(stderr.String(), "invalid WSL distribution") {
+				t.Fatalf("run(%q) = %v, stderr = %q, want invalid distribution", args, err, stderr.String())
 			}
 		})
 	}
@@ -113,8 +116,8 @@ func TestNoConfigDirectory(t *testing.T) {
 func TestCommandsReachTailscale(t *testing.T) {
 	t.Parallel()
 	down := stubTailscale{err: errors.New("tailscale stopped")}
-	for _, args := range [][]string{{"serve"}, {"dial", "pc", "true"}} {
-		t.Run(args[0], func(t *testing.T) {
+	for _, args := range [][]string{{"serve"}, {"dial", "pc", "true"}, {"dial", "--wsl", "Ubuntu", "pc", "true"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
 			if _, err := run(context.Background(), args, testEnvironment(t, "", down)); err == nil || !strings.Contains(err.Error(), "tailscale stopped") {
 				t.Errorf("%v: %v", args, err)

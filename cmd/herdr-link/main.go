@@ -93,22 +93,28 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 		_, err := fmt.Fprintln(env.stdout, version)
 		return 0, err
 	}
-	flags := flag.NewFlagSet("herdr-link "+args[0], flag.ContinueOnError)
+	command := args[0]
+	flags := flag.NewFlagSet("herdr-link "+command, flag.ContinueOnError)
 	flags.SetOutput(env.stderr)
 	port := flags.String("port", env.portSetting, fmt.Sprintf("TCP port of the link (default %d, or $%s)", link.DefaultPort, link.PortEnv))
 	logPath := flags.String("log", "", "append serve's log to FILE")
 	noDiscover := flags.Bool("no-discover", false, "don't add your other computers to herdr")
-	wsl := flags.String("wsl", "", "run dial's command in a WSL distribution on a Windows host")
+	var wsl string
+	if command == "dial" {
+		flags.Func("wsl", "run the command in a WSL distribution on a Windows host", func(distro string) error {
+			if !wslDistroName.MatchString(distro) {
+				return fmt.Errorf("invalid WSL distribution %q: use letters, digits, dots, underscores or hyphens", distro)
+			}
+			wsl = distro
+			return nil
+		})
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return 0, errUsage
 	}
 	rest := flags.Args()
-	command := args[0]
-	if (command != "serve" || len(rest) != 0 || *wsl != "") && (command != "dial" || len(rest) != 2 || *logPath != "" || *noDiscover) {
+	if (command != "serve" || len(rest) != 0) && (command != "dial" || len(rest) != 2 || *logPath != "" || *noDiscover) {
 		return 0, errUsage
-	}
-	if *wsl != "" && !wslDistroName.MatchString(*wsl) {
-		return 0, fmt.Errorf("invalid WSL distribution %q: use letters, digits, dots, underscores or hyphens", *wsl)
 	}
 	linkPort, err := link.ParsePort(*port)
 	if err != nil {
@@ -138,8 +144,8 @@ func run(ctx context.Context, args []string, env environment) (int, error) {
 	}
 	client := link.Client{Tailscale: env.tailscale, ConfigDir: configDir, Port: linkPort}
 	line := rest[1]
-	if *wsl != "" {
-		line = wslCommand(*wsl, line)
+	if wsl != "" {
+		line = wslCommand(wsl, line)
 	}
 	return client.Run(ctx, rest[0], line, env.stdin, env.stdout, env.stderr)
 }

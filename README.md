@@ -92,7 +92,8 @@ hc machine add --name pc-ubuntu --via 'herdr-link dial --wsl Ubuntu pc'
 v0.3.0. It needs `/bin/sh` and `base64` in the distro. Use a registered distro name beginning
 with a letter or digit and containing only letters, digits, dots, underscores or hyphens.
 Discovery adds the Windows host. Add the distro explicitly since it shares that host's
-Tailscale connection.
+Tailscale connection. The encoded command goes through Windows' command prompt, so keep
+commands under about 6 KB. Input sent through stdin is separate from that limit.
 
 On the Windows host itself, connect directly and specify the distro's home so WSL doesn't
 inherit the Windows working directory.
